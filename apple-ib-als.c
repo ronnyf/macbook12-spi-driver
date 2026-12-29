@@ -489,6 +489,9 @@ static int appleals_config_iio(struct appleals_device *als_dev)
 		goto clean_trig_buf;
 	}
 
+	/* Trigger registers before the iio device, so parent it on the HID
+	 * device (as before); otherwise kobject_add fails with -ENOENT. */
+	iio_trig->dev.parent = &als_dev->hid_dev->dev;
 	iio_trig->ops = &appleals_trigger_ops;
 	iio_trigger_set_drvdata(iio_trig, als_dev);
 
