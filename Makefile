@@ -114,7 +114,7 @@ dkms-uninstall:
 # and a system-sleep hook that PCI-removes the Thunderbolt upstreams and
 # the BCM43602 Wi-Fi before sleep and rescans after resume. Wake sources
 # that fire instantly are masked for the sleep. See sleep/ and README.
-.PHONY: install-sleep
+.PHONY: install-sleep uninstall-sleep
 
 install-sleep:
 	@test "$$(id -u)" = 0 || { echo "run as root: sudo make install-sleep"; exit 1; }
@@ -125,6 +125,14 @@ install-sleep:
 	udevadm control --reload-rules
 	udevadm trigger --subsystem-match=pci --action=change
 	@echo "Installed. Test with: sudo systemctl suspend (wake with the power button)."
+
+uninstall-sleep:
+	@test "$$(id -u)" = 0 || { echo "run as root: sudo make uninstall-sleep"; exit 1; }
+	rm -f /usr/lib/systemd/system-sleep/mbp132-s3
+	rm -f /etc/udev/rules.d/61-mbp132-nvme-d3cold.rules
+	rm -f /etc/systemd/sleep.conf.d/90-mbp132-deep.conf
+	udevadm control --reload-rules
+	@echo "Removed. Reboot or reload systemd sleep configuration as needed."
 
 package-pacman: all
 	tar czf $(PKGNAME)-$(PKGVER).tar.gz --exclude-vcs --exclude='*.tar.gz' --exclude='.git' .

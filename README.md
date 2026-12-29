@@ -126,6 +126,8 @@ sudo make install-sleep
 sudo systemctl suspend   # wake with the power button
 ```
 
+To undo all three sleep changes, run `sudo make uninstall-sleep`.
+
 * `61-mbp132-nvme-d3cold.rules` — the Apple S3X NVMe must not enter D3cold.
 * `90-mbp132-deep.conf` — pins `MemorySleepMode=deep`.
 * `mbp132-s3` — a `system-sleep` hook that PCI-removes the two Alpine Ridge

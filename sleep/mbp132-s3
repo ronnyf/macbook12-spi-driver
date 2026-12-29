@@ -6,12 +6,14 @@
 # Wake sources that fire instantly (ARPT, SPIT, PCIe root ports, TBT
 # xHCI) are masked for the sleep and restored after. NVMe D3cold is
 # handled by a udev rule. Every path exits 0: never block sleep.
-# Journal tag: mbp132-s3. Delete this file to undo.
+# Journal tag: mbp132-s3. Use 'make uninstall-sleep' to undo.
 
 WIFI=0000:02:00.0
 TB_UPSTREAMS="0000:03:00.0 0000:79:00.0"
 WAKE_MASK="ARPT SPIT RP01 RP05 RP09 RP12 XHC2 XHC3"
 STATE=/run/mbp132-s3.removed
+
+[[ $(cat /sys/class/dmi/id/product_name 2>/dev/null) == MacBookPro13,2 ]] || exit 0
 
 log() { logger -t mbp132-s3 -- "$*"; }
 
@@ -19,27 +21,45 @@ pci_path() { echo "/sys/bus/pci/devices/$1"; }
 
 # True if any mounted/swap device hangs under PCI device $1.
 mounted_under() {
-    local dev b
+    local dev b ids major minor
     while read -r dev _; do
         [[ $dev == /dev/* ]] || continue
-        b=$(readlink -f "$dev" 2>/dev/null) || continue
-        [[ $b == "$(pci_path "$1")"/* ]] && return 0
+        # stat prints hexadecimal device numbers; sysfs uses decimal.
+        ids=$(stat -c %t:%T "$dev" 2>/dev/null) || continue
+        major=${ids%%:*}
+        minor=${ids##*:}
+        b=$(realpath "/sys/dev/block/$((16#$major)):$((16#$minor))" 2>/dev/null) || continue
+        [[ $b == *"$1"* ]] && return 0
     done < <(cat /proc/mounts /proc/swaps 2>/dev/null)
+    return 1
+}
+
+wake_enabled() {
+    local name state status
+    while read -r name state status _; do
+        [[ $name == "$1" && $status == '*enabled' ]] && return 0
+    done < /proc/acpi/wakeup 2>/dev/null
     return 1
 }
 
 mask_wake() {
     local d
     for d in $WAKE_MASK; do
-        echo "$d" > /proc/acpi/wakeup 2>/dev/null || true
+        wake_enabled "$d" || continue
+        if echo "$d" > /proc/acpi/wakeup 2>/dev/null; then
+            printf 'wake %s\n' "$d" >> "$STATE"
+        else
+            log "pre: WARNING could not mask wake $d"
+        fi
     done
 }
 
 unmask_wake() {
-    local d
-    for d in $WAKE_MASK; do
+    local kind d
+    while read -r kind d; do
+        [[ $kind == wake && -n $d ]] || continue
         echo "$d" > /proc/acpi/wakeup 2>/dev/null || true
-    done
+    done < "$STATE"
 }
 
 case "$1" in
@@ -49,7 +69,10 @@ pre)
     [[ $(cat /sys/power/mem_sleep 2>/dev/null) == *'[deep]'* ]] || exit 0
     sync
     rm -f "$STATE"
-    touch "$STATE"
+    if ! : > "$STATE"; then
+        log "pre: WARNING cannot create state file; not changing devices"
+        exit 0
+    fi
     for dev in $WIFI $TB_UPSTREAMS; do
         p=$(pci_path "$dev")
         [[ -e $p/remove ]] || { log "pre: $dev not present, skipping"; continue; }
@@ -58,30 +81,40 @@ pre)
             continue
         fi
         if echo 1 > "$p/remove" 2>/dev/null; then
-            echo "$dev" >> "$STATE"
+            printf 'removed %s\n' "$dev" >> "$STATE"
             log "pre: removed $dev"
         else
             log "pre: WARNING could not remove $dev"
         fi
     done
     mask_wake
-    log "pre: wake masked: $WAKE_MASK"
+    log "pre: wake mask recorded"
     ;;
 post)
     [[ -f $STATE ]] || exit 0
-    rm -f "$STATE"
+    removed=()
+    while read -r kind dev; do
+        case $kind in
+        removed) [[ -n $dev ]] && removed+=("$dev") ;;
+        0000:*) removed+=("$kind") ;; # state written by the previous version
+        esac
+    done < "$STATE"
     echo 1 > /sys/bus/pci/rescan 2>/dev/null || log "post: WARNING rescan failed"
-    for ((i = 0; i < 10; i++)); do
+    if ((${#removed[@]})); then
         ok=1
-        for dev in $WIFI $TB_UPSTREAMS; do
-            [[ -e $(pci_path "$dev") ]] || ok=0
+        for ((i = 0; i < 10; i++)); do
+            ok=1
+            for dev in "${removed[@]}"; do
+                [[ -e $(pci_path "$dev") ]] || ok=0
+            done
+            (( ok )) && break
+            sleep 0.5
         done
-        (( ok )) && break
-        sleep 0.5
-    done
-    log "post: rescan done after $((i * 500)) ms (wifi+tb present: $ok)"
+        log "post: rescan done after $((i * 500)) ms (removed devices present: $ok)"
+    fi
     unmask_wake
-    log "post: wake restored: $WAKE_MASK"
+    rm -f "$STATE"
+    log "post: wake state restored"
     ;;
 esac
 exit 0
