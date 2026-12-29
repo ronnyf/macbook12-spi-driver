@@ -101,6 +101,22 @@ dkms-uninstall:
 	rm -rf $(DKMS_SRC)
 	@echo "Removed. Reboot (sudo reboot) to unload the modules."
 
+# Deep (S3) sleep for MacBookPro13,2: NVMe D3cold ban, MemorySleepMode=deep,
+# and a system-sleep hook that PCI-removes the Thunderbolt upstreams and
+# the BCM43602 Wi-Fi before sleep and rescans after resume. Wake sources
+# that fire instantly are masked for the sleep. See sleep/ and README.
+.PHONY: install-sleep
+
+install-sleep:
+	@test "$$(id -u)" = 0 || { echo "run as root: sudo make install-sleep"; exit 1; }
+	install -m 0755 sleep/mbp132-s3 /usr/lib/systemd/system-sleep/mbp132-s3
+	install -m 0644 sleep/61-mbp132-nvme-d3cold.rules /etc/udev/rules.d/61-mbp132-nvme-d3cold.rules
+	mkdir -p /etc/systemd/sleep.conf.d
+	install -m 0644 sleep/90-mbp132-deep.conf /etc/systemd/sleep.conf.d/90-mbp132-deep.conf
+	udevadm control --reload-rules
+	udevadm trigger --subsystem-match=pci --action=change
+	@echo "Installed. Test with: sudo systemctl suspend (wake with the power button)."
+
 package-pacman: all
 	tar czf $(PKGNAME)-$(PKGVER).tar.gz --exclude-vcs --exclude='*.tar.gz' --exclude='.git' .
 	makepkg --force -s
