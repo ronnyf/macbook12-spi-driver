@@ -118,6 +118,7 @@ dkms-uninstall:
 
 install-sleep:
 	@test "$$(id -u)" = 0 || { echo "run as root: sudo make install-sleep"; exit 1; }
+	@test "$$(cat /sys/class/dmi/id/product_name 2>/dev/null)" = MacBookPro13,2 || { echo "install-sleep is only for MacBookPro13,2"; exit 1; }
 	install -m 0755 sleep/mbp132-s3 /usr/lib/systemd/system-sleep/mbp132-s3
 	install -m 0644 sleep/61-mbp132-nvme-d3cold.rules /etc/udev/rules.d/61-mbp132-nvme-d3cold.rules
 	mkdir -p /etc/systemd/sleep.conf.d

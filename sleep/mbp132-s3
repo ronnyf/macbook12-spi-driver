@@ -21,15 +21,16 @@ pci_path() { echo "/sys/bus/pci/devices/$1"; }
 
 # True if any mounted/swap device hangs under PCI device $1.
 mounted_under() {
-    local dev b ids major minor
+    local dev n names b
     while read -r dev _; do
         [[ $dev == /dev/* ]] || continue
-        # stat prints hexadecimal device numbers; sysfs uses decimal.
-        ids=$(stat -c %t:%T "$dev" 2>/dev/null) || continue
-        major=${ids%%:*}
-        minor=${ids##*:}
-        b=$(realpath "/sys/dev/block/$((16#$major)):$((16#$minor))" 2>/dev/null) || continue
-        [[ $b == *"$1"* ]] && return 0
+        # Fail closed if the dependency tree cannot be read.
+        names=$(lsblk -nrso KNAME "$dev" 2>/dev/null) || return 0
+        [[ -n $names ]] || return 0
+        for n in $names; do
+            b=$(realpath "/sys/class/block/$n" 2>/dev/null) || return 0
+            [[ $b == *"$1"* ]] && return 0
+        done
     done < <(cat /proc/mounts /proc/swaps 2>/dev/null)
     return 1
 }
@@ -94,10 +95,7 @@ post)
     [[ -f $STATE ]] || exit 0
     removed=()
     while read -r kind dev; do
-        case $kind in
-        removed) [[ -n $dev ]] && removed+=("$dev") ;;
-        0000:*) removed+=("$kind") ;; # state written by the previous version
-        esac
+        [[ $kind == removed && -n $dev ]] && removed+=("$dev")
     done < "$STATE"
     echo 1 > /sys/bus/pci/rescan 2>/dev/null || log "post: WARNING rescan failed"
     if ((${#removed[@]})); then
