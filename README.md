@@ -123,7 +123,14 @@ sudo systemctl suspend   # wake with the power button
   in S3 whatever the kernel asks, and the Wi-Fi firmware hangs across S3.
 
 Known limitation: after a very short sleep one Thunderbolt side may not
-return until the next, longer sleep.
+return until the next, longer sleep. The keyboard cannot wake from suspend
+(SPIT is masked because ghost events woke the machine in seconds); use the
+power button or the lid.
+
+Verified (MacBookPro13,2, kernel 7.4.0-6-cachyos): suspend → power-button
+wake, Wi-Fi reconnects, Touch Bar and iBridge unaffected. Without the hook,
+the journal stops at `PM: suspend entry (deep)` and the machine never
+resumes.
 
 Upgrading:
 ----------
