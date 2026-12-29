@@ -863,8 +863,6 @@ static int appleib_probe(struct acpi_device *acpi)
 	}
 
 	dev_set_drvdata(dev, ib_dev);
-	/* Keep the legacy ACPI field in sync for pre-7.3 kernels. */
-	acpi_dev->driver_data = ib_dev;
 
 	return 0;
 }
