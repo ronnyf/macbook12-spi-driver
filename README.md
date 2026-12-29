@@ -20,14 +20,36 @@ Lastly, please see the [Keyboard/Touchpad/Touchbar](https://gist.github.com/road
 
 DKMS module (Debian & co):
 --------------------------
-As root, do the following:
+From a checkout of this repo, as root:
+```
+sudo make dkms-install
+```
+This stages a clean copy in `/usr/src/applespi-1.0.0` and runs `dkms install`
+for all four modules; DKMS rebuilds them on future kernel upgrades. It also
+writes `/etc/modprobe.d/apple-ibridge.conf` with `blacklist hid-sensor-hub`,
+so the ALS interface is claimed by `apple_ib_als` rather than the generic
+sensor stack. This blacklist also affects other HID sensor hubs on the machine.
+
+Debian/Ubuntu users who need the keyboard at the early-boot password prompt
+must still add the three modules to the initramfs and rebuild it:
 ```
 echo -e "\n# applespi\napplespi\nspi_pxa2xx_platform\nintel_lpss_pci" >> /etc/initramfs-tools/modules
+sudo update-initramfs -u
+```
+Then reboot with `sudo reboot`.
 
+To remove everything again: `sudo make dkms-uninstall` then reboot. This removes
+the DKMS source and `/etc/modprobe.d/apple-ibridge.conf`.
+
+Manual DKMS alternative (as root):
+```
 apt install dkms
 git clone https://github.com/ronnyf/macbook12-spi-driver.git /usr/src/applespi-1.0.0
 dkms install -m applespi -v 1.0.0
+printf '%s\n' 'blacklist hid-sensor-hub' > /etc/modprobe.d/apple-ibridge.conf
 ```
+Use the initramfs step above as well when needed, and remove the blacklist file
+when uninstalling a manual install.
 
 Akmods module (RPM Fusion / Red Hat & co):
 ------------------------------------------
@@ -91,6 +113,8 @@ The touchbar and ambient-light-sensor (ALS) are part of the iBridge chip, and he
 The touchbar driver provides basic touchbar functionality (enabling the touchbar and switching between modes based on the FN key). The touchbar is automatically dimmed and later switched off if no (internal) keyboard, touchpad, or touchbar input is received for a period of time; any (internal) keyboard, touchpad, or touchbar input switches it back on. The timeouts till the touchbar is dimmed and turned off can be changed via the `idle_timeout` and `dim_timeout` module params or sysfs attributes (`/sys/class/input/input9/device/...`); they default to 5 min and 4.5 min, respectively. See also `modinfo apple_ib_tb`.
 
 The ALS driver exposes the ambient light sensor; if you have the `iio-sensor-proxy` installed then it should be recognized and handled automatically.
+
+Kernel 7.3+ removed `struct acpi_driver` (commit `541b293ab186`), so `apple-ibridge` binds to the ACPI-created `APP7777` platform device via `platform_driver` + `ACPI_COMPANION` on kernels >= 7.3, and to the `acpi_driver` on older kernels. It powers the T1 on via the `SOCW` ACPI method at probe; without it the iBridge never enumerates on USB (`05ac:8600`) and the Touch Bar stays dark.
 
 Upgrading:
 ----------
