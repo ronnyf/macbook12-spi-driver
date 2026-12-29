@@ -23,20 +23,33 @@ DKMS module (Debian & co):
 From a checkout of this repo, as root:
 ```
 sudo make dkms-install
-sudo reboot
 ```
 This stages a clean copy in `/usr/src/applespi-1.0.0` and runs `dkms install`
-for all four modules; DKMS rebuilds them on future kernel upgrades.
-To remove everything again: `sudo make dkms-uninstall` then reboot.
+for all four modules; DKMS rebuilds them on future kernel upgrades. It also
+writes `/etc/modprobe.d/apple-ibridge.conf` with `blacklist hid-sensor-hub`,
+so the ALS interface is claimed by `apple_ib_als` rather than the generic
+sensor stack. This blacklist also affects other HID sensor hubs on the machine.
 
-Manual equivalent:
+Debian/Ubuntu users who need the keyboard at the early-boot password prompt
+must still add the three modules to the initramfs and rebuild it:
 ```
 echo -e "\n# applespi\napplespi\nspi_pxa2xx_platform\nintel_lpss_pci" >> /etc/initramfs-tools/modules
+sudo update-initramfs -u
+```
+Then reboot with `sudo reboot`.
 
+To remove everything again: `sudo make dkms-uninstall` then reboot. This removes
+the DKMS source and `/etc/modprobe.d/apple-ibridge.conf`.
+
+Manual DKMS alternative (as root):
+```
 apt install dkms
 git clone https://github.com/ronnyf/macbook12-spi-driver.git /usr/src/applespi-1.0.0
 dkms install -m applespi -v 1.0.0
+printf '%s\n' 'blacklist hid-sensor-hub' > /etc/modprobe.d/apple-ibridge.conf
 ```
+Use the initramfs step above as well when needed, and remove the blacklist file
+when uninstalling a manual install.
 
 Akmods module (RPM Fusion / Red Hat & co):
 ------------------------------------------
