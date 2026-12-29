@@ -65,8 +65,7 @@ PKGVER = 1.0.0
 
 # DKMS install/uninstall. DKMS rebuilds the modules on future kernel
 # upgrades (AUTOINSTALL). Reboot after installing: the iBridge stack
-# must not be live-reloaded. The in-tree applespi is archived by DKMS
-# at install time and restored on uninstall.
+# must not be live-reloaded.
 DKMS_SRC := /usr/src/$(PKGNAME)-$(PKGVER)
 # Stage from this Makefile's directory, not the caller's cwd.
 DKMS_TREE := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
@@ -76,16 +75,21 @@ DKMS_TREE := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 dkms-install:
 	@test "$$(id -u)" = 0 || { echo "run as root: sudo make dkms-install"; exit 1; }
 	command -v dkms >/dev/null || { echo "dkms not installed"; exit 1; }
+	@if command -v pacman >/dev/null 2>&1 && pacman -Qo $(DKMS_SRC) >/dev/null 2>&1; then \
+		echo "$(DKMS_SRC) is owned by pacman; refusing to overwrite it"; \
+		exit 1; \
+	fi
 	rm -rf $(DKMS_SRC)
 	mkdir -p $(DKMS_SRC)
-	tar -C $(DKMS_TREE) --exclude=.git --exclude='*.ko' --exclude='*.o' --exclude='*.mod*' \
-	    --exclude='.*.cmd' --exclude='*.tar.gz' --exclude='*.pkg.tar.zst' \
+	bash -o pipefail -c 'tar -C "$(DKMS_TREE)" --exclude=.git --exclude="*.ko" --exclude="*.o" --exclude="*.mod*" \
+	    --exclude=".*.cmd" --exclude="*.tar.gz" --exclude="*.pkg.tar.zst" \
 	    --exclude=Module.symvers --exclude=modules.order \
-	    -cf - . | tar -C $(DKMS_SRC) -xf -
-	@if dkms status -m $(PKGNAME) -v $(PKGVER) 2>/dev/null | grep -q installed; then \
+	    -cf - . | tar -C "$(DKMS_SRC)" -xf -'
+	@if [ -n "$$(dkms status -m $(PKGNAME) -v $(PKGVER) 2>/dev/null)" ]; then \
 		dkms remove -m $(PKGNAME) -v $(PKGVER) --all; \
 	fi
 	dkms install -m $(PKGNAME) -v $(PKGVER)
+	printf '%s\n' 'blacklist hid-sensor-hub' > /etc/modprobe.d/apple-ibridge.conf
 	@echo "Installed: $$(dkms status -m $(PKGNAME) -v $(PKGVER))"
 	@echo "Reboot now (sudo reboot). After reboot the Touch Bar should light"
 	@echo "and 'lsusb' should show 05ac:8600 (iBridge)."
@@ -93,11 +97,16 @@ dkms-install:
 dkms-uninstall:
 	@test "$$(id -u)" = 0 || { echo "run as root: sudo make dkms-uninstall"; exit 1; }
 	command -v dkms >/dev/null || { echo "dkms not installed"; exit 1; }
-	@if dkms status -m $(PKGNAME) -v $(PKGVER) 2>/dev/null | grep -q installed; then \
+	@if command -v pacman >/dev/null 2>&1 && pacman -Qo $(DKMS_SRC) >/dev/null 2>&1; then \
+		echo "$(DKMS_SRC) is owned by pacman; refusing to overwrite it"; \
+		exit 1; \
+	fi
+	@if [ -n "$$(dkms status -m $(PKGNAME) -v $(PKGVER) 2>/dev/null)" ]; then \
 		dkms remove -m $(PKGNAME) -v $(PKGVER) --all; \
 	else \
 		echo "not installed for any kernel; skipping dkms remove"; \
 	fi
+	rm -f /etc/modprobe.d/apple-ibridge.conf
 	rm -rf $(DKMS_SRC)
 	@echo "Removed. Reboot (sudo reboot) to unload the modules."
 

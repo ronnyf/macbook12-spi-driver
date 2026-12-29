@@ -766,9 +766,8 @@ static void appleib_srcu_cleanup(void *data)
 
 /* Kernel 7.3 removed struct acpi_driver; APP7777 is then a platform
  * device, so bind via platform_driver + ACPI_COMPANION instead. */
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
 static struct appleib_device *appleib_alloc_device(struct device *dev,
-						   acpi_handle handle)
+						   struct acpi_device *adev)
 {
 	struct appleib_device *ib_dev;
 	acpi_status sts;
@@ -785,33 +784,10 @@ static struct appleib_device *appleib_alloc_device(struct device *dev,
 				 appleib_srcu_cleanup,
 				 &ib_dev->lists_srcu);
 
-	ib_dev->acpi_dev = ACPI_COMPANION(dev);
+	ib_dev->acpi_dev = adev;
 
 	/* get iBridge acpi power control method for suspend/resume */
-	sts = acpi_get_handle(handle, "SOCW", &ib_dev->asoc_socw);
-#else
-static struct appleib_device *appleib_alloc_device(struct acpi_device *acpi_dev)
-{
-	struct appleib_device *ib_dev;
-	acpi_status sts;
-
-	ib_dev = devm_kzalloc(&acpi_dev->dev, sizeof(*ib_dev), GFP_KERNEL);
-	if (!ib_dev)
-		return ERR_PTR(-ENOMEM);
-
-	INIT_LIST_HEAD(&ib_dev->hid_drivers);
-	INIT_LIST_HEAD(&ib_dev->hid_devices);
-	mutex_init(&ib_dev->update_lock);
-	init_srcu_struct(&ib_dev->lists_srcu);
-	devm_add_action_or_reset(&acpi_dev->dev,
-				 appleib_srcu_cleanup,
-				 &ib_dev->lists_srcu);
-
-	ib_dev->acpi_dev = acpi_dev;
-
-	/* get iBridge acpi power control method for suspend/resume */
-	sts = acpi_get_handle(acpi_dev->handle, "SOCW", &ib_dev->asoc_socw);
-#endif
+	sts = acpi_get_handle(adev->handle, "SOCW", &ib_dev->asoc_socw);
 	if (ACPI_FAILURE(sts)) {
 		dev_err(LOG_DEV(ib_dev),
 			"Error getting handle for ASOC.SOCW method: %s\n",
@@ -831,7 +807,14 @@ static struct appleib_device *appleib_alloc_device(struct acpi_device *acpi_dev)
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
 static int appleib_probe(struct platform_device *pdev)
 {
-	struct acpi_device *acpi_dev = ACPI_COMPANION(&pdev->dev);
+	struct device *dev = &pdev->dev;
+	struct acpi_device *acpi_dev = ACPI_COMPANION(dev);
+#else
+static int appleib_probe(struct acpi_device *acpi)
+{
+	struct device *dev = &acpi->dev;
+	struct acpi_device *acpi_dev = acpi;
+#endif
 	struct appleib_device *ib_dev;
 	int i;
 	int ret;
@@ -839,16 +822,7 @@ static int appleib_probe(struct platform_device *pdev)
 	if (!acpi_dev)
 		return -ENODEV;
 
-	ib_dev = appleib_alloc_device(&pdev->dev, acpi_dev->handle);
-#else
-static int appleib_probe(struct acpi_device *acpi)
-{
-	struct appleib_device *ib_dev;
-	int i;
-	int ret;
-
-	ib_dev = appleib_alloc_device(acpi);
-#endif
+	ib_dev = appleib_alloc_device(dev, acpi_dev);
 	if (IS_ERR_OR_NULL(ib_dev))
 		return PTR_ERR(ib_dev);
 
@@ -863,11 +837,7 @@ static int appleib_probe(struct acpi_device *acpi)
 		ib_dev->subdevs[i].pdata_size = sizeof(ib_dev->dev_data);
 	}
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
-	ret = devm_mfd_add_devices(&pdev->dev, PLATFORM_DEVID_NONE,
-#else
-	ret = devm_mfd_add_devices(&acpi->dev, PLATFORM_DEVID_NONE,
-#endif
+	ret = devm_mfd_add_devices(dev, PLATFORM_DEVID_NONE,
 				   ib_dev->subdevs, ARRAY_SIZE(ib_dev->subdevs),
 				   NULL, 0, NULL);
 	if (ret) {
@@ -892,11 +862,9 @@ static int appleib_probe(struct acpi_device *acpi)
 		return ret;
 	}
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
-	platform_set_drvdata(pdev, ib_dev);
-#else
-	acpi->driver_data = ib_dev;
-#endif
+	dev_set_drvdata(dev, ib_dev);
+	/* Keep the legacy ACPI field in sync for pre-7.3 kernels. */
+	acpi_dev->driver_data = ib_dev;
 
 	return 0;
 }
@@ -904,29 +872,21 @@ static int appleib_probe(struct acpi_device *acpi)
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
 static void appleib_remove(struct platform_device *pdev)
 {
-	struct appleib_device *ib_dev = platform_get_drvdata(pdev);
-
-	hid_unregister_driver(&ib_dev->ib_driver);
-}
+	struct device *dev = &pdev->dev;
 #else
 static void appleib_remove(struct acpi_device *acpi)
 {
-	struct appleib_device *ib_dev = acpi_driver_data(acpi);
+	struct device *dev = &acpi->dev;
+#endif
+	struct appleib_device *ib_dev = dev_get_drvdata(dev);
 
 	hid_unregister_driver(&ib_dev->ib_driver);
 }
-#endif
 
 static int appleib_suspend(struct device *dev)
 {
-	struct appleib_device *ib_dev;
+	struct appleib_device *ib_dev = dev_get_drvdata(dev);
 	int rc;
-
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
-	ib_dev = platform_get_drvdata(to_platform_device(dev));
-#else
-	ib_dev = acpi_driver_data(to_acpi_device(dev));
-#endif
 
 	rc = acpi_execute_simple_method(ib_dev->asoc_socw, NULL, 0);
 	if (ACPI_FAILURE(rc))
@@ -938,14 +898,8 @@ static int appleib_suspend(struct device *dev)
 
 static int appleib_resume(struct device *dev)
 {
-	struct appleib_device *ib_dev;
+	struct appleib_device *ib_dev = dev_get_drvdata(dev);
 	int rc;
-
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
-	ib_dev = platform_get_drvdata(to_platform_device(dev));
-#else
-	ib_dev = acpi_driver_data(to_acpi_device(dev));
-#endif
 
 	rc = acpi_execute_simple_method(ib_dev->asoc_socw, NULL, 1);
 	if (ACPI_FAILURE(rc))
