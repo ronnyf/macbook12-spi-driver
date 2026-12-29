@@ -68,6 +68,8 @@ PKGVER = 1.0.0
 # must not be live-reloaded. The in-tree applespi is archived by DKMS
 # at install time and restored on uninstall.
 DKMS_SRC := /usr/src/$(PKGNAME)-$(PKGVER)
+# Stage from this Makefile's directory, not the caller's cwd.
+DKMS_TREE := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 
 .PHONY: dkms-install dkms-uninstall
 
@@ -76,7 +78,7 @@ dkms-install:
 	command -v dkms >/dev/null || { echo "dkms not installed"; exit 1; }
 	rm -rf $(DKMS_SRC)
 	mkdir -p $(DKMS_SRC)
-	tar --exclude=.git --exclude='*.ko' --exclude='*.o' --exclude='*.mod*' \
+	tar -C $(DKMS_TREE) --exclude=.git --exclude='*.ko' --exclude='*.o' --exclude='*.mod*' \
 	    --exclude='.*.cmd' --exclude='*.tar.gz' --exclude='*.pkg.tar.zst' \
 	    --exclude=Module.symvers --exclude=modules.order \
 	    -cf - . | tar -C $(DKMS_SRC) -xf -
