@@ -23,7 +23,7 @@ pci_path() { echo "/sys/bus/pci/devices/$1"; }
 mounted_under() {
     local dev n names b
     while read -r dev _; do
-        [[ $dev == /dev/* ]] || continue
+        [[ $dev == /dev/* && -b $dev ]] || continue
         # Fail closed if the dependency tree cannot be read.
         names=$(lsblk -nrso KNAME "$dev" 2>/dev/null) || return 0
         [[ -n $names ]] || return 0
