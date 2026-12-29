@@ -47,7 +47,7 @@ mask_wake() {
     local d
     for d in $WAKE_MASK; do
         wake_enabled "$d" || continue
-        if echo "$d" > /proc/acpi/wakeup 2>/dev/null; then
+        if echo "$d" > /proc/acpi/wakeup 2>/dev/null && ! wake_enabled "$d"; then
             printf 'wake %s\n' "$d" >> "$STATE"
         else
             log "pre: WARNING could not mask wake $d"
@@ -56,11 +56,16 @@ mask_wake() {
 }
 
 unmask_wake() {
-    local kind d
+    local kind d rc=0
     while read -r kind d; do
         [[ $kind == wake && -n $d ]] || continue
-        echo "$d" > /proc/acpi/wakeup 2>/dev/null || true
+        wake_enabled "$d" && continue
+        if ! echo "$d" > /proc/acpi/wakeup 2>/dev/null; then
+            log "post: WARNING could not restore wake $d"
+            rc=1
+        fi
     done < "$STATE"
+    return "$rc"
 }
 
 case "$1" in
@@ -110,9 +115,12 @@ post)
         done
         log "post: rescan done after $((i * 500)) ms (removed devices present: $ok)"
     fi
-    unmask_wake
+    if unmask_wake; then
+        log "post: wake state restored"
+    else
+        log "post: WARNING wake state restore incomplete"
+    fi
     rm -f "$STATE"
-    log "post: wake state restored"
     ;;
 esac
 exit 0
