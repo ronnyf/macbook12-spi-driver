@@ -34,6 +34,7 @@
 #include <linux/iio/trigger_consumer.h>
 #include <linux/iio/triggered_buffer.h>
 #include <linux/iio/trigger.h>
+#include <linux/math64.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
 #include <linux/slab.h>
@@ -126,28 +127,33 @@ static int appleals_compute_sensitivity(int cur_illum, int cur_sens)
 }
 
 static int appleals_get_field_value_for_usage(struct hid_field *field,
-					      unsigned int usage)
+					      unsigned int usage, __s32 *value)
 {
 	int u;
 
 	if (!field)
-		return -1;
+		return -ENOENT;
 
 	for (u = 0; u < field->maxusage; u++) {
-		if (field->usage[u].hid == usage)
-			return u + field->logical_minimum;
+		if (field->usage[u].hid == usage) {
+			*value = u + field->logical_minimum;
+			return 0;
+		}
 	}
 
-	return -1;
+	return -ENOENT;
 }
 
-static __s32 appleals_get_field_value(struct appleals_device *als_dev,
-				      struct hid_field *field)
+static int appleals_get_field_value(struct appleals_device *als_dev,
+				    struct hid_field *field, __s32 *value)
 {
+	/* hid_hw_request() returns void; only the wait can report a failure */
 	hid_hw_request(als_dev->hid_dev, field->report, HID_REQ_GET_REPORT);
-	hid_hw_wait(als_dev->hid_dev);
+	if (hid_hw_wait(als_dev->hid_dev))
+		return -EIO;
 
-	return field->value[0];
+	*value = field->value[0];
+	return 0;
 }
 
 static void appleals_set_field_value(struct appleals_device *als_dev,
@@ -166,9 +172,7 @@ static int appleals_get_config(struct appleals_device *als_dev,
 	if (!field)
 		return -EINVAL;
 
-	*value = appleals_get_field_value(als_dev, field);
-
-	return 0;
+	return appleals_get_field_value(als_dev, field, value);
 }
 
 static int appleals_set_config(struct appleals_device *als_dev,
@@ -190,14 +194,13 @@ static int appleals_set_enum_config(struct appleals_device *als_dev,
 				    unsigned int value_usage)
 {
 	struct hid_field *field;
-	int value;
+	__s32 value;
 
 	field = appleib_find_report_field(als_dev->cfg_report, field_usage);
 	if (!field)
 		return -EINVAL;
 
-	value = appleals_get_field_value_for_usage(field, value_usage);
-	if (value >= 0)
+	if (!appleals_get_field_value_for_usage(field, value_usage, &value))
 		appleals_set_field_value(als_dev, field, value);
 
 	return 0;
@@ -240,6 +243,9 @@ static int appleals_hid_event(struct hid_device *hdev, struct hid_field *field,
 				    &appleals_hid_driver);
 	int rc = 0;
 
+	if (field != als_dev->illum_field)
+		return 0;
+
 	if ((usage->hid & HID_USAGE_PAGE) != HID_UP_SENSOR)
 		return 0;
 
@@ -254,18 +260,20 @@ static int appleals_hid_event(struct hid_device *hdev, struct hid_field *field,
 static int appleals_enable_events(struct iio_trigger *trig, bool enable)
 {
 	struct appleals_device *als_dev = iio_trigger_get_drvdata(trig);
-	int value;
+	__s32 value;
+	int rc;
 
-	appleals_set_enum_config(als_dev, HID_USAGE_SENSOR_PROP_REPORT_STATE,
+	rc = appleals_set_enum_config(als_dev, HID_USAGE_SENSOR_PROP_REPORT_STATE,
 		enable ? HID_USAGE_SENSOR_PROP_REPORTING_STATE_ALL_EVENTS_ENUM :
 			 HID_USAGE_SENSOR_PROP_REPORTING_STATE_NO_EVENTS_ENUM);
+	if (rc)
+		return rc;
 	als_dev->events_enabled = enable;
 
 	/* if the sensor was enabled, push an initial value */
-	if (enable) {
-		value = appleals_get_field_value(als_dev, als_dev->illum_field);
+	if (enable &&
+	    !appleals_get_field_value(als_dev, als_dev->illum_field, &value))
 		appleals_push_new_value(als_dev, value);
-	}
 
 	return 0;
 }
@@ -281,8 +289,9 @@ static int appleals_read_raw(struct iio_dev *iio_dev,
 
 	switch (mask) {
 	case IIO_CHAN_INFO_PROCESSED:
-		*val = appleals_get_field_value(als_dev, als_dev->illum_field);
-		return IIO_VAL_INT;
+		rc = appleals_get_field_value(als_dev, als_dev->illum_field,
+					      val);
+		return rc ? rc : IIO_VAL_INT;
 
 	case IIO_CHAN_INFO_SAMP_FREQ:
 		rc = appleals_get_config(als_dev,
@@ -290,8 +299,10 @@ static int appleals_read_raw(struct iio_dev *iio_dev,
 					 &value);
 		if (rc)
 			return rc;
+		if (value <= 0)
+			return -EIO;
 
-		/* interval is in ms; val is in HZ, val2 in µHZ */
+		/* interval is in ms, so 1e9 / ms is µHz; val in Hz, val2 in µHz */
 		value = 1000000000 / value;
 		*val = value / 1000000;
 		*val2 = value - (*val * 1000000);
@@ -326,22 +337,28 @@ static int appleals_write_raw(struct iio_dev *iio_dev,
 	struct appleals_device **priv = iio_priv(iio_dev);
 	struct appleals_device *als_dev = *priv;
 	__s32 illum;
+	s64 freq_uhz;
 	int rc;
 
 	switch (mask) {
 	case IIO_CHAN_INFO_SAMP_FREQ:
+		/* 1e9 / µHz gives the interval in ms */
+		freq_uhz = (s64)val * 1000000 + val2;
+		if (freq_uhz <= 0)
+			return -EINVAL;
 		rc = appleals_set_config(als_dev,
 					 HID_USAGE_SENSOR_PROP_REPORT_INTERVAL,
-					 1000000000 / (val * 1000000 + val2));
+					 div64_s64(1000000000LL, freq_uhz));
 		return rc;
 
 	case IIO_CHAN_INFO_HYSTERESIS:
 		if (val == APPLEALS_DYN_SENS) {
 			if (als_dev->cur_hysteresis != APPLEALS_DYN_SENS) {
 				als_dev->cur_hysteresis = val;
-				illum = appleals_get_field_value(als_dev,
-							als_dev->illum_field);
-				appleals_update_dyn_sensitivity(als_dev, illum);
+				if (!appleals_get_field_value(als_dev,
+						als_dev->illum_field, &illum))
+					appleals_update_dyn_sensitivity(als_dev,
+									illum);
 			}
 
 			return 0;
@@ -416,18 +433,16 @@ static void appleals_config_sensor(struct appleals_device *als_dev,
 
 	field = appleib_find_report_field(als_dev->cfg_report,
 					  HID_USAGE_SENSOR_PROY_POWER_STATE);
-	val = appleals_get_field_value_for_usage(field,
-			HID_USAGE_SENSOR_PROP_POWER_STATE_D0_FULL_POWER_ENUM);
-	if (val >= 0)
+	if (!appleals_get_field_value_for_usage(field,
+			HID_USAGE_SENSOR_PROP_POWER_STATE_D0_FULL_POWER_ENUM, &val))
 		hid_set_field(field, 0, val);
 
 	field = appleib_find_report_field(als_dev->cfg_report,
 					  HID_USAGE_SENSOR_PROP_REPORT_STATE);
-	val = appleals_get_field_value_for_usage(field,
+	if (!appleals_get_field_value_for_usage(field,
 		events_enabled ?
 			HID_USAGE_SENSOR_PROP_REPORTING_STATE_ALL_EVENTS_ENUM :
-			HID_USAGE_SENSOR_PROP_REPORTING_STATE_NO_EVENTS_ENUM);
-	if (val >= 0)
+			HID_USAGE_SENSOR_PROP_REPORTING_STATE_NO_EVENTS_ENUM, &val))
 		hid_set_field(field, 0, val);
 
 	field = appleib_find_report_field(als_dev->cfg_report,
@@ -607,9 +622,13 @@ static struct hid_driver appleals_hid_driver = {
 static int appleals_platform_probe(struct platform_device *pdev)
 {
 	struct appleib_device_data *ddata = pdev->dev.platform_data;
-	struct appleib_device *ib_dev = ddata->ib_dev;
+	struct appleib_device *ib_dev;
 	struct appleals_device *als_dev;
 	int rc;
+
+	if (!ddata)
+		return -EINVAL;
+	ib_dev = ddata->ib_dev;
 
 	als_dev = kzalloc(sizeof(*als_dev), GFP_KERNEL);
 	if (!als_dev)
