@@ -87,12 +87,16 @@ dkms-install:
 		echo "$(DKMS_SRC) is owned by pacman; refusing to overwrite it"; \
 		exit 1; \
 	fi
+	@test "$(realpath $(DKMS_TREE))" != "$(realpath $(DKMS_SRC))" || { echo "run from a checkout outside $(DKMS_SRC)"; exit 1; }
 	rm -rf $(DKMS_SRC).new
 	mkdir -p $(DKMS_SRC).new
 	bash -o pipefail -c 'tar -C "$(DKMS_TREE)" --exclude=.git --exclude="*.ko" --exclude="*.o" --exclude="*.mod*" \
 	    --exclude=".*.cmd" --exclude="*.tar.gz" --exclude="*.pkg.tar.zst" \
 	    --exclude=Module.symvers --exclude=modules.order \
 	    -cf - . | tar -C "$(DKMS_SRC).new" -xf -'
+# Prove the new source builds before the working modules are removed.
+	$(MAKE) -C $(DKMS_SRC).new all || { rm -rf $(DKMS_SRC).new; exit 1; }
+	$(MAKE) -C $(DKMS_SRC).new clean
 	rm -rf $(DKMS_SRC)
 	mv $(DKMS_SRC).new $(DKMS_SRC)
 	@if [ -n "$$(dkms status -m $(PKGNAME) -v $(PKGVER) 2>/dev/null)" ]; then \
@@ -145,6 +149,6 @@ uninstall-sleep:
 	udevadm control --reload-rules
 	@echo "Removed. Reboot or reload systemd sleep configuration as needed."
 
-package-pacman: all
+package-pacman:
 	tar czf $(PKGNAME)-$(PKGVER).tar.gz --exclude-vcs --exclude='*.tar.gz' --exclude='.git' .
 	makepkg --force -s
