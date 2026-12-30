@@ -9,6 +9,8 @@
 #ifndef _APPLESPI_H_
 #define _APPLESPI_H_
 
+#include <linux/bitops.h>
+
 enum applespi_evt_type {
 	ET_CMD_TP_INI = BIT(0),
 	ET_CMD_BL = BIT(1),
