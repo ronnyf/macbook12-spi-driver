@@ -264,6 +264,7 @@ static int appletb_set_tb_disp(struct appletb_device *tb_dev,
 {
 	unsigned char report[] = { 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
 	int rc;
+	bool got = false;
 
 	if (!tb_dev->disp_info.usb_iface)
 		return -ENOTCONN;
@@ -272,9 +273,10 @@ static int appletb_set_tb_disp(struct appletb_device *tb_dev,
 	 * Keep the USB interface powered on while the touch bar display is on
 	 * for better responsiveness.
 	 */
-	if (disp != APPLETB_CMD_DISP_OFF && !tb_dev->tb_autopm_off)
-		tb_dev->tb_autopm_off =
-			appletb_disable_autopm(&tb_dev->disp_info);
+	if (disp != APPLETB_CMD_DISP_OFF && !tb_dev->tb_autopm_off) {
+		got = appletb_disable_autopm(&tb_dev->disp_info);
+		tb_dev->tb_autopm_off = got;
+	}
 
 	report[0] = tb_dev->disp_info.report_id;
 	report[2] = disp;
@@ -288,7 +290,12 @@ static int appletb_set_tb_disp(struct appletb_device *tb_dev,
 			"Failed to set touch bar display to %u (%d)\n", disp,
 			rc);
 
-	if (disp == APPLETB_CMD_DISP_OFF && tb_dev->tb_autopm_off) {
+	if (rc < 0 && got) {
+		usb_autopm_put_interface(tb_dev->disp_info.usb_iface);
+		tb_dev->tb_autopm_off = false;
+	}
+
+	if (disp == APPLETB_CMD_DISP_OFF && rc == 0 && tb_dev->tb_autopm_off) {
 		usb_autopm_put_interface(tb_dev->disp_info.usb_iface);
 		tb_dev->tb_autopm_off = false;
 	}
@@ -328,6 +335,11 @@ static void appletb_set_tb_worker(struct work_struct *work)
 	unsigned long flags;
 
 	spin_lock_irqsave(&tb_dev->tb_lock, flags);
+
+	if (!tb_dev->active) {
+		spin_unlock_irqrestore(&tb_dev->tb_lock, flags);
+		return;
+	}
 
 	/* handle explicit mode-change request */
 	pending_mode = tb_dev->pnd_tb_mode;
@@ -1192,8 +1204,8 @@ static int appletb_suspend(struct hid_device *hdev, pm_message_t message)
 		appletb_set_tb_disp(tb_dev, APPLETB_CMD_DISP_OFF);
 	}
 
-	/* drop the ref either way; resume's DISP_ON takes a fresh one */
-	if (tb_dev->tb_autopm_off) {
+	/* drop the ref only on SUSPEND, matching the display-off above */
+	if (message.event == PM_EVENT_SUSPEND && tb_dev->tb_autopm_off) {
 		usb_autopm_put_interface(tb_dev->disp_info.usb_iface);
 		tb_dev->tb_autopm_off = false;
 	}
