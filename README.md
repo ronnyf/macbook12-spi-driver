@@ -169,10 +169,10 @@ return until the next, longer sleep. The keyboard cannot wake from suspend
 (SPIT is masked because ghost events woke the machine in seconds); use the
 power button or the lid.
 
-Encrypted or LVM volumes on Thunderbolt disks must be unmounted before
-suspend; ZFS pools on Thunderbolt disks must be exported, and multi-disk
-btrfs filesystems using a Thunderbolt disk must be unmounted before suspend.
-These cases are untested on hardware.
+The hook keeps a Thunderbolt side that holds a mounted encrypted, LVM or
+multi-disk btrfs volume, but this is untested on hardware: unmount them before
+suspend. ZFS pools on Thunderbolt disks must be exported; the hook does not
+see them.
 
 Verified (MacBookPro13,2, kernel 7.4.0-6-cachyos): suspend → power-button
 wake, Wi-Fi reconnects, Touch Bar and iBridge unaffected. Without the hook,
