@@ -437,6 +437,7 @@ struct applespi_data {
 		void				(*complete)(void *context);
 		struct applespi_data		*applespi;
 	}				spi_complete[2];
+	unsigned int			callbacks_running;
 	bool				cancel_spi;
 
 	wait_queue_head_t		tp_info_complete;
@@ -646,6 +647,8 @@ static void applespi_async_complete(void *context)
 
 	complete = info->complete;
 	info->complete = NULL;
+	/* keeps applespi_cancel_spi() waiting until the callback has returned */
+	applespi->callbacks_running++;
 
 	spin_unlock_irqrestore(&applespi->cmd_msg_lock, flags);
 
@@ -653,7 +656,9 @@ static void applespi_async_complete(void *context)
 
 	spin_lock_irqsave(&applespi->cmd_msg_lock, flags);
 
-	if (applespi->cancel_spi && !applespi_async_outstanding(applespi))
+	applespi->callbacks_running--;
+	if (applespi->cancel_spi && !applespi_async_outstanding(applespi) &&
+	    !applespi->callbacks_running)
 		wake_up_all(&applespi->drain_complete);
 
 	spin_unlock_irqrestore(&applespi->cmd_msg_lock, flags);
@@ -709,7 +714,8 @@ static void applespi_cancel_spi(struct applespi_data *applespi)
 	spin_lock_irq(&applespi->cmd_msg_lock);
 	applespi->cancel_spi = true;
 	ret = wait_event_lock_irq_timeout(applespi->drain_complete,
-					  !applespi_async_outstanding(applespi),
+					  !applespi_async_outstanding(applespi) &&
+					  !applespi->callbacks_running,
 					  applespi->cmd_msg_lock,
 					  msecs_to_jiffies(3000));
 	spin_unlock_irq(&applespi->cmd_msg_lock);
