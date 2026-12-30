@@ -26,6 +26,14 @@ if ! mounted_under 0000:03:00.0; then
     exit 1
 fi
 
+# bcachefs names all its disks in one source, joined by ':'.
+cat() { printf '%s:%s /mnt bcachefs rw 0 0\n' "$mount_dev" "$mount_dev"; }
+
+if ! mounted_under 0000:03:00.0; then
+    echo "mounted_under did not split the bcachefs source" >&2
+    exit 1
+fi
+
 # A disk of a multi-disk btrfs that no mount line names.
 cat() { :; }
 mkdir -p "$btrfs/fsid/devices"
@@ -33,5 +41,13 @@ mkdir -p "$btrfs/fsid/devices"
 
 if ! mounted_under 0000:03:00.0; then
     echo "mounted_under did not detect the second btrfs disk" >&2
+    exit 1
+fi
+
+# The same disk under another PCI device must not count.
+realpath() { printf '/sys/devices/pci0000:00/0000:79:00.0/block/dm-0\n'; }
+
+if mounted_under 0000:03:00.0; then
+    echo "mounted_under matched a disk under another PCI device" >&2
     exit 1
 fi

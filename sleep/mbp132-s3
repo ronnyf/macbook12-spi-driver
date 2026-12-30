@@ -21,15 +21,20 @@ pci_path() { echo "/sys/bus/pci/devices/$1"; }
 
 # True if any mounted/swap device hangs under PCI device $1.
 mounted_under() {
-    local dev n names b
-    while read -r dev _; do
-        [[ $dev == /dev/* && -b $dev ]] || continue
-        # Fail closed if the dependency tree cannot be read.
-        names=$(lsblk -nrso KNAME "$dev" 2>/dev/null) || return 0
-        [[ -n $names ]] || return 0
-        for n in $names; do
-            b=$(realpath "/sys/class/block/$n" 2>/dev/null) || return 0
-            [[ $b == *"$1"* ]] && return 0
+    local src fstype devs dev n names b
+    while read -r src _ fstype _; do
+        devs=$src
+        # bcachefs joins all its disks in one source: /dev/sda:/dev/sdb
+        [[ $fstype == bcachefs ]] && devs=${src//:/ }
+        for dev in $devs; do
+            [[ $dev == /dev/* && -b $dev ]] || continue
+            # Fail closed if the dependency tree cannot be read.
+            names=$(lsblk -nrso KNAME "$dev" 2>/dev/null) || return 0
+            [[ -n $names ]] || return 0
+            for n in $names; do
+                b=$(realpath "/sys/class/block/$n" 2>/dev/null) || return 0
+                [[ $b == *"$1"* ]] && return 0
+            done
         done
     done < <(
         cat /proc/mounts /proc/swaps 2>/dev/null
