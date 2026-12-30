@@ -1535,31 +1535,18 @@ static void applespi_got_data(struct applespi_data *applespi)
 	unsigned int off;
 	unsigned int rem;
 	unsigned int len;
-	unsigned long flags;
 
 	/* process packet header */
 	if (!applespi_verify_crc(applespi, applespi->rx_buffer,
 				 APPLESPI_PACKET_SIZE)) {
 		/*
-		 * The header is unreadable, so the packet type is unknown:
-		 * it may have been a pure read while a write was in flight.
-		 * Do not call applespi_msg_complete(true, true), as that
-		 * would clear write_active and dispatch the next queued
-		 * write via applespi_send_cmd_msg(). Clear only read_active
-		 * so further GPEs are not ignored; a lost write response
-		 * waits for the 1s timeout path in applespi_send_cmd_msg().
-		 * During drain, also clear write_active and wake drain
-		 * waiters, as no further writes will be dispatched.
+		 * The header is unreadable, so read vs write-response is
+		 * unknown. Finish both like the read-error path, otherwise
+		 * read_active/write_active stay set and drain waiters
+		 * never wake.
 		 */
 		applespi->saved_msg_len = 0;
-
-		spin_lock_irqsave(&applespi->cmd_msg_lock, flags);
-		applespi->read_active = false;
-		if (applespi->drain) {
-			applespi->write_active = false;
-			wake_up_all(&applespi->drain_complete);
-		}
-		spin_unlock_irqrestore(&applespi->cmd_msg_lock, flags);
+		applespi_msg_complete(applespi, true, true);
 		return;
 	}
 
@@ -1802,6 +1789,7 @@ static int applespi_probe(struct spi_device *spi)
 	acpi_handle spi_handle = ACPI_HANDLE(&spi->dev);
 	acpi_status acpi_sts;
 	int sts, i;
+	unsigned long flags;
 	unsigned long long gpe, usb_status;
 
 	applespi_enable_early_event_tracing(&spi->dev);
@@ -1973,8 +1961,16 @@ static int applespi_probe(struct spi_device *spi)
 
 	/* set up keyboard-backlight */
 	sts = applespi_get_saved_bl_level(applespi);
-	if (sts >= 0)
-		applespi_set_bl_level(&applespi->backlight_info, sts);
+	if (sts >= 0) {
+		/* Saved level is already a raw hardware level; restore
+		 * it without the user-brightness scaling in
+		 * applespi_set_bl_level().
+		 */
+		spin_lock_irqsave(&applespi->cmd_msg_lock, flags);
+		applespi->want_bl_level = sts;
+		applespi_send_cmd_msg(applespi);
+		spin_unlock_irqrestore(&applespi->cmd_msg_lock, flags);
+	}
 
 	applespi->backlight_info.name            = "spi::kbd_backlight";
 	applespi->backlight_info.default_trigger = "kbd-backlight";
