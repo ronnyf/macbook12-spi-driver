@@ -10,6 +10,7 @@
 
 #include <linux/device.h>
 #include <linux/hid.h>
+#include <linux/types.h>
 
 #define PLAT_NAME_IB_TB		"apple-ib-tb"
 #define PLAT_NAME_IB_ALS	"apple-ib-als"
