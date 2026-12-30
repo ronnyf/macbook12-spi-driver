@@ -143,7 +143,9 @@ return until the next, longer sleep. The keyboard cannot wake from suspend
 power button or the lid.
 
 Encrypted or LVM volumes on Thunderbolt disks must be unmounted before
-suspend; this case is untested on hardware.
+suspend; ZFS pools on Thunderbolt disks must be exported, and multi-disk
+btrfs filesystems using a Thunderbolt disk must be unmounted before suspend.
+These cases are untested on hardware.
 
 Verified (MacBookPro13,2, kernel 7.4.0-6-cachyos): suspend → power-button
 wake, Wi-Fi reconnects, Touch Bar and iBridge unaffected. Without the hook,
