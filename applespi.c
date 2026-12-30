@@ -1081,13 +1081,10 @@ static int applespi_tp_dim_open(struct inode *inode, struct file *file)
 	min_y = applespi->tp_dim_min_y;
 	max_x = applespi->tp_dim_max_x;
 	max_y = applespi->tp_dim_max_y;
-	applespi->tp_dim_min_x = applespi->tp_dim_min_y = 0x7fffffff;
-	applespi->tp_dim_max_x = applespi->tp_dim_max_y = INT_MIN;
-	applespi->debug_tp_dim = true; /* auto-enable tracking on first read */
 	spin_unlock_irqrestore(&applespi->cmd_msg_lock, flags);
 
 	/* no samples yet: report zero dimensions instead of overflowing */
-	if (max_x < min_x)
+	if (max_x < min_x || max_y < min_y)
 		min_x = min_y = max_x = max_y = 0;
 
 	/* per-open buffer so concurrent opens can't clobber a reader */
@@ -1096,6 +1093,13 @@ static int applespi_tp_dim_open(struct inode *inode, struct file *file)
 				       min_x, min_y, max_x - min_x, max_y - min_y);
 	if (!file->private_data)
 		return -ENOMEM;
+
+	/* Reset only after successful allocation, so a failure keeps samples. */
+	spin_lock_irqsave(&applespi->cmd_msg_lock, flags);
+	applespi->tp_dim_min_x = applespi->tp_dim_min_y = 0x7fffffff;
+	applespi->tp_dim_max_x = applespi->tp_dim_max_y = INT_MIN;
+	applespi->debug_tp_dim = true; /* auto-enable tracking on first read */
+	spin_unlock_irqrestore(&applespi->cmd_msg_lock, flags);
 
 	return nonseekable_open(inode, file);
 }
@@ -1531,18 +1535,31 @@ static void applespi_got_data(struct applespi_data *applespi)
 	unsigned int off;
 	unsigned int rem;
 	unsigned int len;
+	unsigned long flags;
 
 	/* process packet header */
 	if (!applespi_verify_crc(applespi, applespi->rx_buffer,
 				 APPLESPI_PACKET_SIZE)) {
 		/*
-		 * The header is unreadable, so we don't know if this was a
-		 * read or a write response; finish both like on a read error,
-		 * otherwise read_active stays set and all further GPEs are
-		 * ignored.
+		 * The header is unreadable, so the packet type is unknown:
+		 * it may have been a pure read while a write was in flight.
+		 * Do not call applespi_msg_complete(true, true), as that
+		 * would clear write_active and dispatch the next queued
+		 * write via applespi_send_cmd_msg(). Clear only read_active
+		 * so further GPEs are not ignored; a lost write response
+		 * waits for the 1s timeout path in applespi_send_cmd_msg().
+		 * During drain, also clear write_active and wake drain
+		 * waiters, as no further writes will be dispatched.
 		 */
 		applespi->saved_msg_len = 0;
-		applespi_msg_complete(applespi, true, true);
+
+		spin_lock_irqsave(&applespi->cmd_msg_lock, flags);
+		applespi->read_active = false;
+		if (applespi->drain) {
+			applespi->write_active = false;
+			wake_up_all(&applespi->drain_complete);
+		}
+		spin_unlock_irqrestore(&applespi->cmd_msg_lock, flags);
 		return;
 	}
 
