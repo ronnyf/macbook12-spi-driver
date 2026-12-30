@@ -1604,9 +1604,8 @@ static void applespi_got_data(struct applespi_data *applespi)
 	if (msg_len < MSG_HEADER_SIZE + 2 ||
 	    le16_to_cpu(message->length) != msg_len - MSG_HEADER_SIZE - 2) {
 		dev_warn_ratelimited(&applespi->spi->dev,
-				     "Received corrupted packet (invalid message length %u - expected %u)\n",
-				     le16_to_cpu(message->length),
-				     msg_len - MSG_HEADER_SIZE - 2);
+				     "Received corrupted packet (invalid message length %u, msg_len %u)\n",
+				     le16_to_cpu(message->length), msg_len);
 		goto msg_complete;
 	}
 
