@@ -147,8 +147,11 @@ static int appleals_get_field_value_for_usage(struct hid_field *field,
 static int appleals_get_field_value(struct appleals_device *als_dev,
 				    struct hid_field *field, __s32 *value)
 {
-	/* hid_hw_request() returns void; only the wait can report a failure */
 	hid_hw_request(als_dev->hid_dev, field->report, HID_REQ_GET_REPORT);
+	/*
+	 * shortcut: only a timeout is detected, a stalled GET_REPORT returns
+	 * the last value; switch to hid_hw_raw_request() if that matters
+	 */
 	if (hid_hw_wait(als_dev->hid_dev))
 		return -EIO;
 
@@ -195,13 +198,17 @@ static int appleals_set_enum_config(struct appleals_device *als_dev,
 {
 	struct hid_field *field;
 	__s32 value;
+	int rc;
 
 	field = appleib_find_report_field(als_dev->cfg_report, field_usage);
 	if (!field)
 		return -EINVAL;
 
-	if (!appleals_get_field_value_for_usage(field, value_usage, &value))
-		appleals_set_field_value(als_dev, field, value);
+	rc = appleals_get_field_value_for_usage(field, value_usage, &value);
+	if (rc)
+		return rc;
+
+	appleals_set_field_value(als_dev, field, value);
 
 	return 0;
 }
@@ -344,7 +351,7 @@ static int appleals_write_raw(struct iio_dev *iio_dev,
 	case IIO_CHAN_INFO_SAMP_FREQ:
 		/* 1e9 / µHz gives the interval in ms */
 		freq_uhz = (s64)val * 1000000 + val2;
-		if (freq_uhz <= 0)
+		if (freq_uhz <= 0 || freq_uhz > 1000000000)
 			return -EINVAL;
 		rc = appleals_set_config(als_dev,
 					 HID_USAGE_SENSOR_PROP_REPORT_INTERVAL,
