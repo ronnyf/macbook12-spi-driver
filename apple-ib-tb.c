@@ -317,9 +317,10 @@ static bool appletb_any_tb_key_pressed(struct appletb_device *tb_dev)
 
 static void appletb_schedule_tb_update(struct appletb_device *tb_dev, s64 secs)
 {
-	/* msecs_to_jiffies() takes unsigned int; the worker re-arms if early */
+	/* Clamp to INT_MAX: msecs_to_jiffies() treats larger values as never;
+	 * the worker re-arms when it fires early. */
 	schedule_delayed_work(&tb_dev->tb_work,
-		msecs_to_jiffies(min_t(s64, secs * 1000, UINT_MAX)));
+		msecs_to_jiffies(min_t(s64, secs * 1000, INT_MAX)));
 }
 
 static void appletb_set_tb_worker(struct work_struct *work)
@@ -1204,8 +1205,8 @@ static int appletb_suspend(struct hid_device *hdev, pm_message_t message)
 		appletb_set_tb_disp(tb_dev, APPLETB_CMD_DISP_OFF);
 	}
 
-	/* drop the ref only on SUSPEND, matching the display-off above */
-	if (message.event == PM_EVENT_SUSPEND && tb_dev->tb_autopm_off) {
+	/* drop the ref either way; resume's DISP_ON takes a fresh one */
+	if (tb_dev->tb_autopm_off) {
 		usb_autopm_put_interface(tb_dev->disp_info.usb_iface);
 		tb_dev->tb_autopm_off = false;
 	}
@@ -1255,6 +1256,16 @@ static int appletb_reset_resume(struct hid_device *hdev)
 
 	return 0;
 }
+
+static int appletb_resume(struct hid_device *hdev)
+{
+	struct appletb_device *tb_dev =
+		appleib_get_drvdata(hid_get_drvdata(hdev), &appletb_hid_driver);
+	struct appletb_report_info *info =
+		appletb_get_report_info(tb_dev, hdev);
+
+	return info && info->suspended ? appletb_reset_resume(hdev) : 0;
+}
 #endif
 
 static struct appletb_device *appletb_alloc_device(struct device *log_dev)
@@ -1288,6 +1299,7 @@ static struct hid_driver appletb_hid_driver = {
 	.input_configured = appletb_input_configured,
 #ifdef CONFIG_PM
 	.suspend = appletb_suspend,
+	.resume = appletb_resume,
 	.reset_resume = appletb_reset_resume,
 #endif
 };
