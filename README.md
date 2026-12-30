@@ -66,14 +66,16 @@ $ dnf install macbook12-spi-driver-kmod
 
 Pacman package (Arch Linux & co):
 ---------------------------------
-Download the latest release tarball from [GitHub Releases](https://github.com/ronnyf/macbook12-spi-driver/releases) and build the package:
+The package is source-only: the `dkms` pacman hooks build and install the
+modules for every installed kernel and rebuild them on kernel updates. Install
+the headers for each kernel you boot (`linux-headers`, `linux-lts-headers`, ...).
+
+Download the `PKGBUILD` from the latest [GitHub Release](https://github.com/ronnyf/macbook12-spi-driver/releases)
+(it carries the release tarball's sha256) and build it in an empty directory:
 
 ```bash
-wget https://github.com/ronnyf/macbook12-spi-driver/releases/download/v1.0.0/applespi-1.0.0.tar.gz
-wget https://github.com/ronnyf/macbook12-spi-driver/releases/download/v1.0.0/applespi-1.0.0.tar.gz.sha256
-sha256sum -c applespi-1.0.0.tar.gz.sha256
-tar xzf applespi-1.0.0.tar.gz
-cd applespi-1.0.0
+mkdir applespi && cd applespi
+wget https://github.com/ronnyf/macbook12-spi-driver/releases/latest/download/PKGBUILD
 makepkg -si
 ```
 
@@ -154,7 +156,7 @@ resumes.
 
 Upgrading:
 ----------
-The touchbar and ALS drivers used to be in a single module, `appletb`. This has now been split up into 3 modules, `apple_ibridge`, `apple_ib_tb`, and `apple_ib_als`. Generally whereever you were using `appletb` (e.g. in the initrd/dracut/whatever configs) you want to use `apple_ib_tb` now. Also, make sure to remove the old `appletb` module, either by first doing a `sudo dkms remove applespi/1.0.0 --all` before upgrading, or by manually removing the driver (e.g. `sudo find /lib/modules/ -name appletb.ko | xargs rm`).
+The touchbar and ALS drivers used to be in a single module, `appletb`. This has now been split up into 3 modules, `apple_ibridge`, `apple_ib_tb`, and `apple_ib_als`. Generally whereever you were using `appletb` (e.g. in the initrd/dracut/whatever configs) you want to use `apple_ib_tb` now. Also, make sure to remove the old `appletb` module, either by first removing every installed version with `sudo dkms remove applespi/<version> --all` (list them with `dkms status applespi`) before upgrading, or by manually removing the driver (e.g. `sudo find /lib/modules/ -name appletb.ko | xargs rm`).
 
 Some useful threads:
 --------------------

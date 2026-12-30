@@ -9,11 +9,34 @@ permissions:
   contents: write
 
 jobs:
-  release:
+  build:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Check tag matches source versions
+        run: |
+          V=${GITHUB_REF_NAME#v}
+          grep -qx "pkgver=$V" PKGBUILD &&
+          grep -qx "PACKAGE_VERSION=\"$V\"" dkms.conf &&
+          grep -qx "PKGVER = $V" Makefile || {
+            echo "::error::tag $GITHUB_REF_NAME does not match pkgver in PKGBUILD, PACKAGE_VERSION in dkms.conf and PKGVER in Makefile"
+            exit 1
+          }
+
+      - name: Install kernel headers
+        run: sudo apt-get update && sudo apt-get install -y "linux-headers-$(uname -r)"
+
+      - name: Build modules
+        run: make all
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Extract version
         id: version
@@ -29,17 +52,21 @@ jobs:
             --exclude='.github' \
             .
 
-
-      - name: Generate checksum
+      - name: Generate checksum and release PKGBUILD
         run: |
           PKGNAME=applespi
           PKGVER=${{ steps.version.outputs.version }}
           sha256sum "${PKGNAME}-${PKGVER}.tar.gz" > "${PKGNAME}-${PKGVER}.tar.gz.sha256"
+          mkdir dist
+          SUM=$(cut -d' ' -f1 "${PKGNAME}-${PKGVER}.tar.gz.sha256")
+          sed "s/^sha256sums=.*/sha256sums=('${SUM}')/" PKGBUILD > dist/PKGBUILD
+          grep -qx "sha256sums=('${SUM}')" dist/PKGBUILD
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           files: |
             applespi-${{ steps.version.outputs.version }}.tar.gz
             applespi-${{ steps.version.outputs.version }}.tar.gz.sha256
+            dist/PKGBUILD
           generate_release_notes: true
