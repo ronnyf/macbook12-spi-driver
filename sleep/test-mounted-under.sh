@@ -1,0 +1,23 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0
+set -eu
+
+cd "$(dirname "$0")/.."
+
+mount_dev=$(lsblk -nrpo NAME | head -n 1)
+if [[ -z $mount_dev || ! -b $mount_dev ]]; then
+    echo "no block device available" >&2
+    exit 1
+fi
+
+# Simulate a mounted device with a device-mapper dependency under 03:00.0.
+cat() { printf '%s /mnt test rw 0 0\n' "$mount_dev"; }
+lsblk() { printf 'dm-0\n'; }
+realpath() { printf '/sys/devices/pci0000:00/0000:03:00.0/block/dm-0\n'; }
+
+source <(sed -n '/^mounted_under()/,/^}/p' sleep/mbp132-s3)
+
+if ! mounted_under 0000:03:00.0; then
+    echo "mounted_under did not detect the device-mapper volume" >&2
+    exit 1
+fi

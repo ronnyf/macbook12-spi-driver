@@ -116,6 +116,42 @@ The ALS driver exposes the ambient light sensor; if you have the `iio-sensor-pro
 
 Kernel 7.3+ removed `struct acpi_driver` (commit `541b293ab186`), so `apple-ibridge` binds to the ACPI-created `APP7777` platform device via `platform_driver` + `ACPI_COMPANION` on kernels >= 7.3, and to the `acpi_driver` on older kernels. It powers the T1 on via the `SOCW` ACPI method at probe; without it the iBridge never enumerates on USB (`05ac:8600`) and the Touch Bar stays dark.
 
+Deep sleep (MacBookPro13,2):
+-----------------------------
+Out of the box the machine suspends into deep S3 and never resumes. The
+`sleep/` files fix that (verified on a MacBookPro13,2, kernel 7.4):
+
+```
+sudo make install-sleep
+sudo systemctl suspend   # wake with the power button
+```
+
+To undo all three sleep changes, run `sudo make uninstall-sleep`.
+
+* `61-mbp132-nvme-d3cold.rules` — the Apple S3X NVMe must not enter D3cold.
+* `90-mbp132-deep.conf` — pins `MemorySleepMode=deep`.
+* `mbp132-s3` — a `system-sleep` hook that PCI-removes the two Alpine Ridge
+  Thunderbolt upstreams (`03:00.0`, `79:00.0`) and the BCM43602 Wi-Fi
+  (`02:00.0`) before sleep and rescans after resume; wake sources that fire
+  instantly (ARPT, SPIT, PCIe root ports, TBT xHCI) are masked for the sleep
+  and restored after. The firmware cuts power to the Thunderbolt controllers
+  in S3 whatever the kernel asks, and the Wi-Fi firmware hangs across S3.
+
+Known limitation: after a very short sleep one Thunderbolt side may not
+return until the next, longer sleep. The keyboard cannot wake from suspend
+(SPIT is masked because ghost events woke the machine in seconds); use the
+power button or the lid.
+
+Encrypted or LVM volumes on Thunderbolt disks must be unmounted before
+suspend; ZFS pools on Thunderbolt disks must be exported, and multi-disk
+btrfs filesystems using a Thunderbolt disk must be unmounted before suspend.
+These cases are untested on hardware.
+
+Verified (MacBookPro13,2, kernel 7.4.0-6-cachyos): suspend → power-button
+wake, Wi-Fi reconnects, Touch Bar and iBridge unaffected. Without the hook,
+the journal stops at `PM: suspend entry (deep)` and the machine never
+resumes.
+
 Upgrading:
 ----------
 The touchbar and ALS drivers used to be in a single module, `appletb`. This has now been split up into 3 modules, `apple_ibridge`, `apple_ib_tb`, and `apple_ib_als`. Generally whereever you were using `appletb` (e.g. in the initrd/dracut/whatever configs) you want to use `apple_ib_tb` now. Also, make sure to remove the old `appletb` module, either by first doing a `sudo dkms remove applespi/1.0.0 --all` before upgrading, or by manually removing the driver (e.g. `sudo find /lib/modules/ -name appletb.ko | xargs rm`).
