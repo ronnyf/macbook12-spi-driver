@@ -91,7 +91,7 @@ dkms-install:
 	rm -rf $(DKMS_SRC).new
 	mkdir -p $(DKMS_SRC).new
 	bash -o pipefail -c 'tar -C "$(DKMS_TREE)" --exclude=.git --exclude="*.ko" --exclude="*.o" --exclude="*.mod*" \
-	    --exclude=".*.cmd" --exclude="*.tar.gz" --exclude="*.pkg.tar.zst" \
+	    --exclude=".*.cmd" --exclude="*.tar.gz" --exclude="*.pkg.tar.zst" --exclude='./scripts' \
 	    --exclude=Module.symvers --exclude=modules.order \
 	    -cf - . | tar -C "$(DKMS_SRC).new" -xf -'
 # Prove the new source builds before the working modules are removed.

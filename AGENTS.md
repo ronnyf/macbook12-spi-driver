@@ -40,6 +40,8 @@ make install      # modules_install to /lib/modules/...
 
 `applespi.c` includes `applespi_trace.h` (kernel tracepoints), requiring the `-I$(src)` CFLAG in the Makefile. Do not remove it — tracepoint macros won't resolve otherwise.
 
+Without local kernel headers (e.g. macOS), `scripts/docker-build.sh` compile-checks the checkout against Arch `linux` and `linux-lts` headers in Docker (`--platform linux/amd64`). It is a developer tool: excluded from the DKMS copy and the release tarball.
+
 ## Test (manual only)
 
 ```
