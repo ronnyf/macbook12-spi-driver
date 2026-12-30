@@ -424,6 +424,7 @@ static int appleals_write_raw(struct iio_dev *iio_dev,
 	__s32 illum;
 	s64 freq_uhz;
 	int sens;
+	int old;
 	int rc;
 
 	switch (mask) {
@@ -462,14 +463,20 @@ static int appleals_write_raw(struct iio_dev *iio_dev,
 			return 0;
 		}
 
+		/*
+		 * Leave dynamic mode before the SET, so that sensor events
+		 * can't queue a sensitivity on top of the user's value.
+		 */
+		old = als_dev->cur_hysteresis;
+		als_dev->cur_hysteresis = val;
 		rc = appleals_set_config(als_dev,
 			HID_USAGE_SENSOR_LIGHT_ILLUM |
 			HID_USAGE_SENSOR_DATA_MOD_CHANGE_SENSITIVITY_ABS,
 			val);
-		if (!rc) {
+		if (!rc)
 			als_dev->cur_sensitivity = val;
-			als_dev->cur_hysteresis = val;
-		}
+		else
+			als_dev->cur_hysteresis = old;
 
 		return rc;
 
