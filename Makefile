@@ -82,7 +82,7 @@ dkms-install:
 	rm -rf $(DKMS_SRC)
 	mkdir -p $(DKMS_SRC)
 	bash -o pipefail -c 'tar -C "$(DKMS_TREE)" --exclude=.git --exclude="*.ko" --exclude="*.o" --exclude="*.mod*" \
-	    --exclude=".*.cmd" --exclude="*.tar.gz" --exclude="*.pkg.tar.zst" \
+	    --exclude=".*.cmd" --exclude="*.tar.gz" --exclude="*.pkg.tar.zst" --exclude=scripts \
 	    --exclude=Module.symvers --exclude=modules.order \
 	    -cf - . | tar -C "$(DKMS_SRC)" -xf -'
 	@if [ -n "$$(dkms status -m $(PKGNAME) -v $(PKGVER) 2>/dev/null)" ]; then \
