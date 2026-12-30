@@ -26,6 +26,7 @@
 
 #define dev_fmt(fmt) "als: " fmt
 
+#include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/hid.h>
 #include <linux/hid-sensor-ids.h>
@@ -173,10 +174,23 @@ static int appleals_sync_report(struct appleals_device *als_dev,
 
 	rc = hid_hw_raw_request(hdev, report->id, buf, len, report->type,
 				reqtype);
-	/* store the reply in the report's fields; byte 0 alone is no data */
-	if (rc >= 0 && reqtype == HID_REQ_GET_REPORT)
-		rc = rc > 1 ? hid_input_report(hdev, report->type, buf + skip,
-					       rc - skip, 0) : -EIO;
+	if (rc >= 0 && reqtype == HID_REQ_GET_REPORT) {
+		int size = rc - skip;
+		int tries;
+
+		/* byte 0 alone is no data */
+		rc = rc > 1 ? -EBUSY : -EIO;
+		/*
+		 * Store the reply in the report's fields. hid_input_report()
+		 * fails instead of waiting while another report is processed.
+		 */
+		for (tries = 0; rc == -EBUSY && tries < 10; tries++) {
+			if (tries)
+				usleep_range(100, 200);
+			rc = hid_input_report(hdev, report->type, buf + skip,
+					      size, 0);
+		}
+	}
 
 	hid_hw_power(hdev, PM_HINT_NORMAL);
 free_buf:
@@ -200,6 +214,11 @@ static int appleals_get_field_value(struct appleals_device *als_dev,
 static int appleals_set_field_value(struct appleals_device *als_dev,
 				    struct hid_field *field, __s32 value)
 {
+	/* hid_set_field() only range-checks signed fields */
+	if (field->logical_minimum >= 0 && field->report_size < 32 &&
+	    (u32)value >> field->report_size)
+		return -EINVAL;
+
 	if (hid_set_field(field, 0, value))
 		return -EINVAL;
 
