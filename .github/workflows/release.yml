@@ -27,7 +27,7 @@ jobs:
             --exclude-vcs \
             --exclude='*.tar.gz' \
             --exclude='.github' \
-            --exclude='scripts' \
+            --exclude='./scripts' \
             .
 
 
