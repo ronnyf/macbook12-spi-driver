@@ -13,8 +13,9 @@ KDIR := /lib/modules/$(KVERSION)/build
 PWD := $(shell pwd)
 
 # Match the compiler/toolchain used to build the running kernel
-_KERN_CLANG := $(shell grep -q CONFIG_CC_IS_CLANG $(KDIR)/.config 2>/dev/null && echo 1)
-_KERN_LLD := $(shell grep -q CONFIG_LLD_VERSION $(KDIR)/.config 2>/dev/null && echo 1)
+# Anchored: GCC kernels carry "# CONFIG_CC_IS_CLANG is not set" and CONFIG_LLD_VERSION=0.
+_KERN_CLANG := $(shell grep -q '^CONFIG_CC_IS_CLANG=y' $(KDIR)/.config 2>/dev/null && echo 1)
+_KERN_LLD := $(shell grep -q '^CONFIG_LD_IS_LLD=y' $(KDIR)/.config 2>/dev/null && echo 1)
 _KERN_FLAGS :=
 ifeq ($(_KERN_CLANG),1)
   _CLANG := $(shell which clang 2>/dev/null)
@@ -45,19 +46,26 @@ ifeq ($(_KERN_LLD),1)
   endif
 endif
 
+.PHONY: all clean distclean install test package-pacman
+
 all:
 	$(MAKE) -C $(KDIR) M=$(PWD) $(_KERN_FLAGS) modules
 
 clean:
 	$(MAKE) -C $(KDIR) M=$(PWD) clean
-	rm -rf pkg src
+
+# makepkg leftovers from package-pacman; kept out of clean, which DKMS runs.
+distclean: clean
+	rm -rf pkg src $(PKGNAME)-$(PKGVER).tar.gz
 
 install:
 	$(MAKE) -C $(KDIR) M=$(PWD) modules_install
 
+# Not a test suite: reloads applespi.ko only (the iBridge modules must not
+# be live-reloaded). insmod loads no dependencies; modprobe applespi once first.
 test: all
-	sync
-	-rmmod applespi
+	@test "$$(id -u)" = 0 || { echo "run as root: sudo make test"; exit 1; }
+	if grep -q '^applespi ' /proc/modules; then rmmod applespi; fi
 	insmod ./applespi.ko
 
 PKGNAME = applespi
@@ -79,12 +87,14 @@ dkms-install:
 		echo "$(DKMS_SRC) is owned by pacman; refusing to overwrite it"; \
 		exit 1; \
 	fi
-	rm -rf $(DKMS_SRC)
-	mkdir -p $(DKMS_SRC)
+	rm -rf $(DKMS_SRC).new
+	mkdir -p $(DKMS_SRC).new
 	bash -o pipefail -c 'tar -C "$(DKMS_TREE)" --exclude=.git --exclude="*.ko" --exclude="*.o" --exclude="*.mod*" \
 	    --exclude=".*.cmd" --exclude="*.tar.gz" --exclude="*.pkg.tar.zst" \
 	    --exclude=Module.symvers --exclude=modules.order \
-	    -cf - . | tar -C "$(DKMS_SRC)" -xf -'
+	    -cf - . | tar -C "$(DKMS_SRC).new" -xf -'
+	rm -rf $(DKMS_SRC)
+	mv $(DKMS_SRC).new $(DKMS_SRC)
 	@if [ -n "$$(dkms status -m $(PKGNAME) -v $(PKGVER) 2>/dev/null)" ]; then \
 		dkms remove -m $(PKGNAME) -v $(PKGVER) --all; \
 	fi

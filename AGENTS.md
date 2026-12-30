@@ -34,6 +34,7 @@ Minimum kernel version: 4.14.
 ```
 make all   # builds all 4 .ko modules against running kernel
 make clean        # removes build artifacts
+make distclean    # clean, plus makepkg's pkg/ src/ and the package tarball
 make install      # modules_install to /lib/modules/...
 ```
 
@@ -42,7 +43,7 @@ make install      # modules_install to /lib/modules/...
 ## Test (manual only)
 
 ```
-make test         # builds, then rmmod + insmod applespi.ko (requires root)
+make test         # builds, then reloads applespi.ko only (requires root; not a test suite)
 ```
 
 No CI, linter, formatter, or automated tests exist. Code review is manual.
