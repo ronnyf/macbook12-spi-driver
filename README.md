@@ -77,6 +77,11 @@ curl -LO https://github.com/ronnyf/macbook12-spi-driver/releases/latest/download
 sudo pacman -U applespi-1.0.1-1-x86_64.pkg.tar.zst
 ```
 
+On CachyOS the same prebuilt package works: install
+`linux-cachyos-headers` first, then `pacman -U` the package as above.
+DKMS builds against the clang-built kernel automatically (the Makefile
+picks the toolchain from the headers' `.config`).
+
 Or download the `PKGBUILD` from the latest release (it carries the release
 tarball's sha256) and build it in an empty directory:
 

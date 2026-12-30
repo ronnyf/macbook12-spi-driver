@@ -17,11 +17,16 @@ jobs:
 
       - name: Check tag matches source versions
         run: |
+          # Tags are v<pkgver> for pkgrel=1 and v<pkgver>-<pkgrel> for
+          # roll releases; the source files carry pkgver/pkgrel.
           V=${GITHUB_REF_NAME#v}
-          grep -qx "pkgver=$V" PKGBUILD &&
-          grep -qx "PACKAGE_VERSION=\"$V\"" dkms.conf &&
-          grep -qx "PKGVER = $V" Makefile || {
-            echo "::error::tag $GITHUB_REF_NAME does not match pkgver in PKGBUILD, PACKAGE_VERSION in dkms.conf and PKGVER in Makefile"
+          PKGVER=${V%-*}; PKGREL=${V##*-}
+          [[ $V != *-* ]] && PKGREL=1
+          grep -qx "pkgver=$PKGVER" PKGBUILD &&
+          grep -qx "pkgrel=$PKGREL" PKGBUILD &&
+          grep -qx "PACKAGE_VERSION=\"$PKGVER\"" dkms.conf &&
+          grep -qx "PKGVER = $PKGVER" Makefile || {
+            echo "::error::tag $GITHUB_REF_NAME does not match pkgver/pkgrel in PKGBUILD, PACKAGE_VERSION in dkms.conf and PKGVER in Makefile"
             exit 1
           }
 
@@ -41,6 +46,7 @@ jobs:
       image: archlinux:base-devel
     outputs:
       version: ${{ steps.version.outputs.version }}
+      pkgver: ${{ steps.version.outputs.pkgver }}
     steps:
       - name: Install build tools
         run: |
@@ -58,14 +64,20 @@ jobs:
         id: version
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "Version=${VERSION}"
+          PKGVER=${VERSION%-*}; PKGREL=${VERSION##*-}
+          [[ $VERSION != *-* ]] && PKGREL=1
+          {
+            echo "version=${VERSION}"
+            echo "pkgver=${PKGVER}"
+            echo "pkgrel=${PKGREL}"
+          } >> "$GITHUB_OUTPUT"
+          echo "Tag=${VERSION} pkgver=${PKGVER} pkgrel=${PKGREL}"
 
       - name: Create source tarball
         id: tarball
         run: |
           PKGNAME=applespi
-          PKGVER="${{ steps.version.outputs.version }}"
+          PKGVER="${{ steps.version.outputs.pkgver }}"
           tar czf "${PKGNAME}-${PKGVER}.tar.gz" \
             --exclude-vcs \
             --exclude='*.tar.gz' \
@@ -82,6 +94,8 @@ jobs:
           # makepkg uses a source file already present in the build
           # directory instead of downloading it, so point the source at
           # the tarball just built and fill in its checksum.
+          sed -i "s/^pkgver=.*/pkgver=${{ steps.version.outputs.pkgver }}/" PKGBUILD
+          sed -i "s/^pkgrel=.*/pkgrel=${{ steps.version.outputs.pkgrel }}/" PKGBUILD
           sed -i "s|^source=.*|source=(\"\${pkgname}-\${pkgver}.tar.gz\")|" PKGBUILD
           sed -i "s|^sha256sums=.*|sha256sums=('${{ steps.tarball.outputs.sha256 }}')|" PKGBUILD
           grep -E '^(pkgname|pkgver|pkgrel|source|sha256sums)=' PKGBUILD
@@ -157,12 +171,13 @@ jobs:
         run: |
           set -eu
           VERSION="${{ needs.release.outputs.version }}"
+          PKGVER="${{ needs.release.outputs.pkgver }}"
           # The release tarball is made from the repo root, so it unpacks
           # into the current directory rather than a top-level folder.
           mkdir -p _src
           tar -xzf applespi-*.tar.gz -C _src
           [ -f _src/dkms.conf ] || { echo "ERROR: tarball did not unpack"; exit 1; }
-          sh scripts/build-deb.sh _src "$VERSION" "$VERSION"
+          sh scripts/build-deb.sh _src "$VERSION" "$PKGVER"
           echo "deb=applespi_${VERSION}_all.deb" >> "$GITHUB_OUTPUT"
 
       - name: Append the .deb to the release

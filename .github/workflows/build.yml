@@ -1,0 +1,88 @@
+name: Build
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+jobs:
+  build:
+    name: Build against ${{ matrix.label }}
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:base-devel
+    strategy:
+      # Report every kernel independently - a break on one is not a reason
+      # to hide the result for the others.
+      fail-fast: false
+      matrix:
+        include:
+          - label: linux-headers
+            package: linux-headers
+            cachyos: false
+          - label: linux-lts-headers
+            package: linux-lts-headers
+            cachyos: false
+          # CachyOS kernels are clang-built with LTO; the Makefile picks
+          # the toolchain from the headers' .config, so this job proves
+          # the clang/lld path that Arch's gcc kernels cannot exercise.
+          - label: linux-cachyos-headers
+            package: linux-cachyos-headers
+            cachyos: true
+    steps:
+      - name: Add CachyOS repository
+        if: matrix.cachyos
+        run: |
+          # Compile check only, in a throwaway container: no signature
+          # verification, so the repo can be added without importing
+          # the CachyOS signing key.
+          printf '%s\n' \
+            '[cachyos]' \
+            'SigLevel = Never' \
+            'Server = https://mirror.krfoss.org/cachyos/repo/$arch/$repo' \
+            'Server = https://mirror6.krfoss.org/cachyos/repo/$arch/$repo' \
+            'Server = https://cdn77.cachyos.org/repo/$arch/$repo' \
+            >> /etc/pacman.conf
+          pacman -Syy --noconfirm
+
+      - name: Install toolchain and kernel headers
+        run: |
+          pacman -Sy --noconfirm --needed git bc cpio ${{ matrix.package }}
+
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Resolve kernel build directory
+        id: kernel
+        run: |
+          # uname -r inside the container reports the runner's host
+          # kernel, not the headers just installed, so KDIR has to be
+          # resolved explicitly.
+          KDIR=$(ls -d /usr/lib/modules/*/build 2>/dev/null | head -1)
+          if [ -z "$KDIR" ]; then
+            echo "ERROR: no kernel build directory found for ${{ matrix.package }}"
+            exit 1
+          fi
+          KVER=$(basename "$(dirname "$KDIR")")
+          echo "kdir=${KDIR}" >> "$GITHUB_OUTPUT"
+          echo "kver=${KVER}" >> "$GITHUB_OUTPUT"
+          echo "Building against kernel ${KVER} (${KDIR})"
+
+      - name: Build modules
+        run: |
+          set -o pipefail
+          make KDIR='${{ steps.kernel.outputs.kdir }}' all 2>&1 | tee /tmp/build.log
+
+      - name: Verify modules were produced
+        run: |
+          FOUND=$(find . -maxdepth 1 -name '*.ko' | sort)
+          if [ -z "$FOUND" ]; then
+            echo "ERROR: build reported success but produced no .ko files"
+            exit 1
+          fi
+          echo "Built against kernel ${{ steps.kernel.outputs.kver }}:"
+          echo "$FOUND"
+          grep -q '^CONFIG_CC_IS_CLANG=y' '${{ steps.kernel.outputs.kdir }}/.config' \
+            && echo "::notice title=Toolchain::${{ matrix.label }} = ${{ steps.kernel.outputs.kver }}: clang-built kernel" \
+            || echo "::notice title=Toolchain::${{ matrix.label }} = ${{ steps.kernel.outputs.kver }}: gcc-built kernel"

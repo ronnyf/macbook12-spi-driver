@@ -2,13 +2,16 @@
 
 pkgname=applespi
 pkgver=1.0.1
-pkgrel=1
+pkgrel=2
 pkgdesc='Input driver for the SPI keyboard/trackpad found on 12" MacBooks and newer MacBook Pros, plus touchbar and ALS drivers for iBridge (T1) chip'
 arch=(x86_64)
 url='https://github.com/ronnyf/macbook12-spi-driver'
 license=('GPL-2.0-only')
 depends=('dkms')
-optdepends=('clang: for LLVM-based builds with fewer warnings')
+optdepends=('linux-cachyos-headers: CachyOS kernel headers'
+            'linux-lts-headers: Arch LTS kernel headers'
+            'linux-zen-headers: Arch Zen kernel headers'
+            'clang: for LLVM-based builds with fewer warnings')
 # The release workflow publishes this PKGBUILD as a release asset with the
 # tarball's sha256 filled in; SKIP here only serves `make package-pacman`.
 source=("${pkgname}-${pkgver}.tar.gz::https://github.com/ronnyf/macbook12-spi-driver/releases/download/v${pkgver}/${pkgname}-${pkgver}.tar.gz")
