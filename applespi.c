@@ -432,7 +432,6 @@ struct applespi_data {
 	wait_queue_head_t		drain_complete;
 	bool				read_active;
 	bool				write_active;
-	bool				read_callback_running;
 
 	struct applespi_complete_info {
 		void				(*complete)(void *context);
@@ -637,14 +636,11 @@ static bool applespi_async_pending(struct applespi_data *applespi,
 	       applespi->spi_complete[1].complete == complete;
 }
 
-static void applespi_async_read_complete(void *context);
-
 static void applespi_async_complete(void *context)
 {
 	struct applespi_complete_info *info = context;
 	struct applespi_data *applespi = info->applespi;
 	void (*complete)(void *);
-	bool is_read;
 	unsigned long flags;
 
 	spin_lock_irqsave(&applespi->cmd_msg_lock, flags);
@@ -653,10 +649,6 @@ static void applespi_async_complete(void *context)
 	info->complete = NULL;
 	/* keeps applespi_cancel_spi() waiting until the callback has returned */
 	applespi->callbacks_running++;
-	/* info->complete is already NULL, so gate notify on this instead */
-	is_read = (complete == applespi_async_read_complete);
-	if (is_read)
-		applespi->read_callback_running = true;
 
 	spin_unlock_irqrestore(&applespi->cmd_msg_lock, flags);
 
@@ -665,8 +657,6 @@ static void applespi_async_complete(void *context)
 	spin_lock_irqsave(&applespi->cmd_msg_lock, flags);
 
 	applespi->callbacks_running--;
-	if (is_read)
-		applespi->read_callback_running = false;
 	if (applespi->cancel_spi && !applespi_async_outstanding(applespi) &&
 	    !applespi->callbacks_running)
 		wake_up_all(&applespi->drain_complete);
@@ -723,6 +713,12 @@ static void applespi_cancel_spi(struct applespi_data *applespi)
 
 	spin_lock_irq(&applespi->cmd_msg_lock);
 	applespi->cancel_spi = true;
+	/*
+	 * shortcut: on kernels without wait_event_lock_irq_timeout
+	 * (pre-5.4) the fallback
+	 * wait_event_interruptible_lock_irq_timeout lets a signal cut
+	 * the 3 s wait short; upgrade: loop until the timeout expires.
+	 */
 	ret = wait_event_lock_irq_timeout(applespi->drain_complete,
 					  !applespi_async_outstanding(applespi) &&
 					  !applespi->callbacks_running,
@@ -1737,7 +1733,6 @@ static u32 applespi_notify(acpi_handle gpe_device, u32 gpe, void *context)
 {
 	struct applespi_data *applespi = context;
 	int sts;
-	bool finish_gpe = false;
 	unsigned long flags;
 
 	trace_applespi_irq_received(ET_RD_IRQ, PT_READ);
@@ -1747,33 +1742,26 @@ static u32 applespi_notify(acpi_handle gpe_device, u32 gpe, void *context)
 	/*
 	 * Don't gate on read_active: it stays set between the packets of a
 	 * multi-packet message, and skipping the read here would never call
-	 * acpi_finish_gpe(), leaving the GPE disabled. applespi_async()
-	 * refuses to queue rd_m twice.
+	 * acpi_finish_gpe(), leaving the GPE disabled.
 	 *
-	 * Do gate on read_callback_running: rx_buffer is still being parsed
-	 * by the previous read's callback (info->complete is already NULL,
-	 * so applespi_async() would allow re-queueing rd_m over it).
+	 * Two protections against re-queueing rd_m over a previous read:
+	 * (a) the GPE is masked until acpi_finish_gpe() runs after the
+	 * previous read's callback, so no second notify can arrive in
+	 * between, and (b) applespi_async() refuses to queue rd_m while
+	 * it is still queued.
 	 */
 	if (!applespi->suspended) {
-		if (applespi->read_callback_running) {
-			finish_gpe = true;
-		} else {
-			sts = applespi_async(applespi, &applespi->rd_m,
-					     applespi_async_read_complete);
-			if (sts)
-				dev_warn(&applespi->spi->dev,
-					 "Error queueing async read to device: %d\n",
-					 sts);
-			else
-				applespi->read_active = true;
-		}
+		sts = applespi_async(applespi, &applespi->rd_m,
+				     applespi_async_read_complete);
+		if (sts)
+			dev_warn(&applespi->spi->dev,
+				 "Error queueing async read to device: %d\n",
+				 sts);
+		else
+			applespi->read_active = true;
 	}
 
 	spin_unlock_irqrestore(&applespi->cmd_msg_lock, flags);
-
-	/* re-arm the GPE so the next assertion retries the read */
-	if (finish_gpe)
-		acpi_finish_gpe(NULL, applespi->gpe);
 
 	return ACPI_INTERRUPT_HANDLED;
 }
