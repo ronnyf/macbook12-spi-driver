@@ -157,7 +157,7 @@ static void appleib_remove_driver_attachments(struct appleib_device *ib_dev,
 	struct appleib_hid_drv_info *tmp;
 
 	list_for_each_entry_safe(drv_info, tmp, &dev_info->drivers, entry) {
-		if (drv_info->driver == driver)
+		if (!driver || drv_info->driver == driver)
 			appleib_remove_driver(ib_dev, drv_info, dev_info);
 	}
 }
@@ -182,18 +182,10 @@ static void appleib_detach_devices(struct appleib_device *ib_dev,
 static void appleib_remove_device(struct appleib_device *ib_dev,
 				  struct appleib_hid_dev_info *dev_info)
 {
-	struct appleib_hid_drv_info *drv_info;
-	struct appleib_hid_drv_info *tmp;
-
 	list_del_rcu(&dev_info->entry);
 	synchronize_srcu(&ib_dev->lists_srcu);
 
-	/* dev_info is unreachable now, so no per-driver grace period needed */
-	list_for_each_entry_safe(drv_info, tmp, &dev_info->drivers, entry) {
-		if (drv_info->driver->remove)
-			drv_info->driver->remove(dev_info->device);
-		kfree(drv_info);
-	}
+	appleib_remove_driver_attachments(ib_dev, dev_info, NULL);
 
 	kfree(dev_info);
 }
