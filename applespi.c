@@ -432,6 +432,7 @@ struct applespi_data {
 	wait_queue_head_t		drain_complete;
 	bool				read_active;
 	bool				write_active;
+	bool				read_callback_running;
 
 	struct applespi_complete_info {
 		void				(*complete)(void *context);
@@ -636,11 +637,14 @@ static bool applespi_async_pending(struct applespi_data *applespi,
 	       applespi->spi_complete[1].complete == complete;
 }
 
+static void applespi_async_read_complete(void *context);
+
 static void applespi_async_complete(void *context)
 {
 	struct applespi_complete_info *info = context;
 	struct applespi_data *applespi = info->applespi;
 	void (*complete)(void *);
+	bool is_read;
 	unsigned long flags;
 
 	spin_lock_irqsave(&applespi->cmd_msg_lock, flags);
@@ -649,6 +653,10 @@ static void applespi_async_complete(void *context)
 	info->complete = NULL;
 	/* keeps applespi_cancel_spi() waiting until the callback has returned */
 	applespi->callbacks_running++;
+	/* info->complete is already NULL, so gate notify on this instead */
+	is_read = (complete == applespi_async_read_complete);
+	if (is_read)
+		applespi->read_callback_running = true;
 
 	spin_unlock_irqrestore(&applespi->cmd_msg_lock, flags);
 
@@ -657,6 +665,8 @@ static void applespi_async_complete(void *context)
 	spin_lock_irqsave(&applespi->cmd_msg_lock, flags);
 
 	applespi->callbacks_running--;
+	if (is_read)
+		applespi->read_callback_running = false;
 	if (applespi->cancel_spi && !applespi_async_outstanding(applespi) &&
 	    !applespi->callbacks_running)
 		wake_up_all(&applespi->drain_complete);
@@ -720,6 +730,11 @@ static void applespi_cancel_spi(struct applespi_data *applespi)
 					  msecs_to_jiffies(3000));
 	spin_unlock_irq(&applespi->cmd_msg_lock);
 
+	/*
+	 * No SPI cancel API exists, so this 3s bound is the only guard:
+	 * on timeout the caller may free buffers under a live transfer.
+	 * Accepted trade-off; the wait above covers the normal case.
+	 */
 	if (ret <= 0)
 		dev_err(&applespi->spi->dev,
 			"SPI transfers still outstanding after cancel (%ld)\n",
@@ -887,6 +902,11 @@ static int applespi_send_cmd_msg(struct applespi_data *applespi)
 	bool have_cl_led_on = applespi->have_cl_led_on;
 	unsigned int have_bl_level = applespi->have_bl_level;
 
+	/* the SPI core still owns wr_m/tx_buffer while a write is pending */
+	if (applespi_async_pending(applespi,
+				   applespi_async_write_complete))
+		return -EBUSY;
+
 	/* check if draining */
 	if (applespi->drain)
 		return 0;
@@ -897,6 +917,11 @@ static int applespi_send_cmd_msg(struct applespi_data *applespi)
 
 	/* check whether send is in progress */
 	if (applespi->cmd_msg_queued) {
+		/* a slow-but-alive write must not count toward the timeout */
+		if (applespi_async_pending(applespi,
+					   applespi_async_write_complete))
+			return -EBUSY;
+
 		if (ktime_ms_delta(ktime_get(), applespi->cmd_msg_queued) < 1000)
 			return 0;
 
@@ -913,11 +938,6 @@ static int applespi_send_cmd_msg(struct applespi_data *applespi)
 			applespi->write_active = false;
 			return -ETIMEDOUT;
 		}
-
-		/* the SPI core still owns wr_m and tx_buffer; don't touch them */
-		if (applespi_async_pending(applespi,
-					   applespi_async_write_complete))
-			return -EBUSY;
 
 		applespi->cmd_msg_queued = 0;
 		applespi->write_active = false;
@@ -1717,6 +1737,7 @@ static u32 applespi_notify(acpi_handle gpe_device, u32 gpe, void *context)
 {
 	struct applespi_data *applespi = context;
 	int sts;
+	bool finish_gpe = false;
 	unsigned long flags;
 
 	trace_applespi_irq_received(ET_RD_IRQ, PT_READ);
@@ -1728,19 +1749,31 @@ static u32 applespi_notify(acpi_handle gpe_device, u32 gpe, void *context)
 	 * multi-packet message, and skipping the read here would never call
 	 * acpi_finish_gpe(), leaving the GPE disabled. applespi_async()
 	 * refuses to queue rd_m twice.
+	 *
+	 * Do gate on read_callback_running: rx_buffer is still being parsed
+	 * by the previous read's callback (info->complete is already NULL,
+	 * so applespi_async() would allow re-queueing rd_m over it).
 	 */
 	if (!applespi->suspended) {
-		sts = applespi_async(applespi, &applespi->rd_m,
-				     applespi_async_read_complete);
-		if (sts)
-			dev_warn(&applespi->spi->dev,
-				 "Error queueing async read to device: %d\n",
-				 sts);
-		else
-			applespi->read_active = true;
+		if (applespi->read_callback_running) {
+			finish_gpe = true;
+		} else {
+			sts = applespi_async(applespi, &applespi->rd_m,
+					     applespi_async_read_complete);
+			if (sts)
+				dev_warn(&applespi->spi->dev,
+					 "Error queueing async read to device: %d\n",
+					 sts);
+			else
+				applespi->read_active = true;
+		}
 	}
 
 	spin_unlock_irqrestore(&applespi->cmd_msg_lock, flags);
+
+	/* re-arm the GPE so the next assertion retries the read */
+	if (finish_gpe)
+		acpi_finish_gpe(NULL, applespi->gpe);
 
 	return ACPI_INTERRUPT_HANDLED;
 }
@@ -2147,11 +2180,17 @@ static int __maybe_unused applespi_resume(struct device *dev)
 	applespi->drain = false;
 	applespi->have_cl_led_on = false;
 	applespi->have_bl_level = 0;
-	applespi->cmd_msg_queued = 0;
+	/* a transfer still pending after a suspend drain timeout owns its state */
+	if (!applespi_async_pending(applespi,
+				    applespi_async_write_complete)) {
+		applespi->cmd_msg_queued = 0;
+		applespi->write_active = false;
+	}
+	if (!applespi_async_pending(applespi,
+				    applespi_async_read_complete))
+		applespi->read_active = false;
 	applespi->cmd_timeout_count = 0;
 	applespi->cmd_in_error = false;
-	applespi->read_active = false;
-	applespi->write_active = false;
 
 	applespi->suspended = false;
 
@@ -2159,8 +2198,14 @@ static int __maybe_unused applespi_resume(struct device *dev)
 
 	/* switch on the SPI interface */
 	sts = applespi_enable_spi(applespi);
-	if (sts)
+	if (sts) {
+		/* restore the suspended state we optimistically cleared */
+		spin_lock_irqsave(&applespi->cmd_msg_lock, flags);
+		applespi->drain = true;
+		applespi->suspended = true;
+		spin_unlock_irqrestore(&applespi->cmd_msg_lock, flags);
 		return sts;
+	}
 
 	/* re-enable the interrupt */
 	acpi_sts = acpi_enable_gpe(NULL, applespi->gpe);
@@ -2168,6 +2213,11 @@ static int __maybe_unused applespi_resume(struct device *dev)
 		dev_err(&applespi->spi->dev,
 			"Failed to re-enable GPE handler for GPE %d: %s\n",
 			applespi->gpe, acpi_format_exception(acpi_sts));
+		/* restore the suspended state we optimistically cleared */
+		spin_lock_irqsave(&applespi->cmd_msg_lock, flags);
+		applespi->drain = true;
+		applespi->suspended = true;
+		spin_unlock_irqrestore(&applespi->cmd_msg_lock, flags);
 		return -EIO;
 	}
 
