@@ -444,7 +444,6 @@ struct applespi_data {
 
 	struct dentry			*debugfs_root;
 	bool				debug_tp_dim;
-	char				tp_dim_val[64];
 	int				tp_dim_min_x;
 	int				tp_dim_max_x;
 	int				tp_dim_min_y;
@@ -691,7 +690,7 @@ static int applespi_async(struct applespi_data *applespi,
 static inline bool applespi_check_write_status(struct applespi_data *applespi,
 					       int sts)
 {
-	static u8 status_ok[] = { 0xac, 0x27, 0x68, 0xd5 };
+	static const u8 status_ok[] = { 0xac, 0x27, 0x68, 0xd5 };
 
 	if (sts < 0) {
 		dev_warn(&applespi->spi->dev, "Error writing to device: %d\n",
@@ -714,23 +713,26 @@ static int applespi_get_spi_settings(struct applespi_data *applespi)
 	const union acpi_object *o;
 	struct spi_settings *settings = &applespi->spi_settings;
 
-	if (!acpi_dev_get_property(adev, "spiCSDelay", ACPI_TYPE_BUFFER, &o))
+	if (!acpi_dev_get_property(adev, "spiCSDelay", ACPI_TYPE_BUFFER, &o) &&
+	    o->buffer.length >= sizeof(u64))
 		settings->spi_cs_delay = *(u64 *)o->buffer.pointer;
 	else
 		dev_warn(&applespi->spi->dev,
-			 "Property spiCSDelay not found\n");
+			 "Property spiCSDelay missing or too short\n");
 
-	if (!acpi_dev_get_property(adev, "resetA2RUsec", ACPI_TYPE_BUFFER, &o))
+	if (!acpi_dev_get_property(adev, "resetA2RUsec", ACPI_TYPE_BUFFER, &o) &&
+	    o->buffer.length >= sizeof(u64))
 		settings->reset_a2r_usec = *(u64 *)o->buffer.pointer;
 	else
 		dev_warn(&applespi->spi->dev,
-			 "Property resetA2RUsec not found\n");
+			 "Property resetA2RUsec missing or too short\n");
 
-	if (!acpi_dev_get_property(adev, "resetRecUsec", ACPI_TYPE_BUFFER, &o))
+	if (!acpi_dev_get_property(adev, "resetRecUsec", ACPI_TYPE_BUFFER, &o) &&
+	    o->buffer.length >= sizeof(u64))
 		settings->reset_rec_usec = *(u64 *)o->buffer.pointer;
 	else
 		dev_warn(&applespi->spi->dev,
-			 "Property resetRecUsec not found\n");
+			 "Property resetRecUsec missing or too short\n");
 
 	dev_dbg(&applespi->spi->dev,
 		"SPI settings: spi_cs_delay=%llu reset_a2r_usec=%llu reset_rec_usec=%llu\n",
@@ -1074,8 +1076,6 @@ static int applespi_tp_dim_open(struct inode *inode, struct file *file)
 	unsigned long flags;
 	int min_x, min_y, max_x, max_y;
 
-	file->private_data = applespi;
-
 	spin_lock_irqsave(&applespi->cmd_msg_lock, flags);
 	min_x = applespi->tp_dim_min_x;
 	min_y = applespi->tp_dim_min_y;
@@ -1086,10 +1086,16 @@ static int applespi_tp_dim_open(struct inode *inode, struct file *file)
 	applespi->debug_tp_dim = true; /* auto-enable tracking on first read */
 	spin_unlock_irqrestore(&applespi->cmd_msg_lock, flags);
 
-	snprintf(applespi->tp_dim_val, sizeof(applespi->tp_dim_val),
-		 "0x%.4x %dx%d+%u+%u\n",
-		 applespi->touchpad_input_dev->id.product,
-		 min_x, min_y, max_x - min_x, max_y - min_y);
+	/* no samples yet: report zero dimensions instead of overflowing */
+	if (max_x < min_x)
+		min_x = min_y = max_x = max_y = 0;
+
+	/* per-open buffer so concurrent opens can't clobber a reader */
+	file->private_data = kasprintf(GFP_KERNEL, "0x%.4x %dx%d+%u+%u\n",
+				       applespi->touchpad_input_dev->id.product,
+				       min_x, min_y, max_x - min_x, max_y - min_y);
+	if (!file->private_data)
+		return -ENOMEM;
 
 	return nonseekable_open(inode, file);
 }
@@ -1097,16 +1103,22 @@ static int applespi_tp_dim_open(struct inode *inode, struct file *file)
 static ssize_t applespi_tp_dim_read(struct file *file, char __user *buf,
 				    size_t len, loff_t *off)
 {
-	struct applespi_data *applespi = file->private_data;
+	const char *val = file->private_data;
 
-	return simple_read_from_buffer(buf, len, off, applespi->tp_dim_val,
-				       strlen(applespi->tp_dim_val));
+	return simple_read_from_buffer(buf, len, off, val, strlen(val));
+}
+
+static int applespi_tp_dim_release(struct inode *inode, struct file *file)
+{
+	kfree(file->private_data);
+	return 0;
 }
 
 static const struct file_operations applespi_tp_dim_fops = {
 	.owner = THIS_MODULE,
 	.open = applespi_tp_dim_open,
 	.read = applespi_tp_dim_read,
+	.release = applespi_tp_dim_release,
 };
 
 static void report_finger_data(struct input_dev *input, int slot,
@@ -1134,6 +1146,7 @@ static void report_tp_state(struct applespi_data *applespi,
 			    struct touchpad_protocol *t)
 {
 	const struct tp_finger *f;
+	const struct tp_finger *active[MAX_FINGERS];
 	struct input_dev *input;
 	const struct applespi_tp_info *tp_info = &applespi->tp_info;
 	int i, n;
@@ -1152,6 +1165,7 @@ static void report_tp_state(struct applespi_data *applespi,
 		applespi->pos[n].x = le16_to_int(f->abs_x);
 		applespi->pos[n].y = tp_info->y_min + tp_info->y_max -
 				     le16_to_int(f->abs_y);
+		active[n] = f;
 		n++;
 
 		if (applespi->debug_tp_dim)
@@ -1162,7 +1176,7 @@ static void report_tp_state(struct applespi_data *applespi,
 
 	for (i = 0; i < n; i++)
 		report_finger_data(input, applespi->slots[i],
-				   &applespi->pos[i], &t->fingers[i]);
+				   &applespi->pos[i], active[i]);
 
 	input_mt_sync_frame(input);
 	input_report_key(input, BTN_LEFT, t->clicked);
@@ -1330,6 +1344,7 @@ applespi_register_touchpad_device(struct applespi_data *applespi,
 {
 	const struct applespi_tp_info *tp_info;
 	struct input_dev *touchpad_input_dev;
+	bool dims_overridden = false;
 	int sts;
 
 	/* set up touchpad dimensions */
@@ -1346,22 +1361,23 @@ applespi_register_touchpad_device(struct applespi_data *applespi,
 	if (touchpad_dimensions[0]) {
 		int x, y, w, h;
 
-		sts = sscanf(touchpad_dimensions, "%dx%d+%u+%u", &x, &y, &w, &h);
-		if (sts == 4) {
+		sts = sscanf(touchpad_dimensions, "%dx%d+%d+%d", &x, &y, &w, &h);
+		if (sts == 4 && w > 0 && h > 0 &&
+		    x <= INT_MAX - w && y <= INT_MAX - h) {
 			dev_info(&applespi->spi->dev,
 				 "Overriding touchpad dimensions from module param\n");
 			applespi->tp_info.x_min = x;
 			applespi->tp_info.y_min = y;
 			applespi->tp_info.x_max = x + w;
 			applespi->tp_info.y_max = y + h;
+			dims_overridden = true;
 		} else {
 			dev_warn(&applespi->spi->dev,
 				 "Invalid touchpad dimensions '%s': must be in the form XxY+W+H\n",
 				 touchpad_dimensions);
-			touchpad_dimensions[0] = '\0';
 		}
 	}
-	if (!touchpad_dimensions[0]) {
+	if (!dims_overridden) {
 		dev_info(&applespi->spi->dev,
 			 "Touchpad dimensions: %dx%d+%u+%u\n",
 			 applespi->tp_info.x_min,
@@ -1450,7 +1466,8 @@ static void applespi_handle_cmd_response(struct applespi_data *applespi,
 					 struct message *message)
 {
 	if (packet->device == PACKET_DEV_INFO &&
-	    le16_to_cpu(message->type) == 0x1020) {
+	    le16_to_cpu(message->type) == 0x1020 &&
+	    le16_to_cpu(message->length) + 2 >= sizeof(message->tp_info)) {
 		applespi->rcvd_tp_info = message->tp_info;
 		wake_up_all(&applespi->tp_info_complete);
 		return;
@@ -1518,19 +1535,14 @@ static void applespi_got_data(struct applespi_data *applespi)
 	/* process packet header */
 	if (!applespi_verify_crc(applespi, applespi->rx_buffer,
 				 APPLESPI_PACKET_SIZE)) {
-		unsigned long flags;
-
-		spin_lock_irqsave(&applespi->cmd_msg_lock, flags);
-
-		if (applespi->drain) {
-			applespi->read_active = false;
-			applespi->write_active = false;
-
-			wake_up_all(&applespi->drain_complete);
-		}
-
-		spin_unlock_irqrestore(&applespi->cmd_msg_lock, flags);
-
+		/*
+		 * The header is unreadable, so we don't know if this was a
+		 * read or a write response; finish both like on a read error,
+		 * otherwise read_active stays set and all further GPEs are
+		 * ignored.
+		 */
+		applespi->saved_msg_len = 0;
+		applespi_msg_complete(applespi, true, true);
 		return;
 	}
 
@@ -1589,7 +1601,8 @@ static void applespi_got_data(struct applespi_data *applespi)
 	if (!applespi_verify_crc(applespi, (u8 *)message, msg_len))
 		goto msg_complete;
 
-	if (le16_to_cpu(message->length) != msg_len - MSG_HEADER_SIZE - 2) {
+	if (msg_len < MSG_HEADER_SIZE + 2 ||
+	    le16_to_cpu(message->length) != msg_len - MSG_HEADER_SIZE - 2) {
 		dev_warn_ratelimited(&applespi->spi->dev,
 				     "Received corrupted packet (invalid message length %u - expected %u)\n",
 				     le16_to_cpu(message->length),
@@ -1600,6 +1613,14 @@ static void applespi_got_data(struct applespi_data *applespi)
 	/* handle message */
 	if (packet->flags == PACKET_TYPE_READ &&
 	    packet->device == PACKET_DEV_KEYB) {
+		if (le16_to_cpu(message->length) + 2 <
+		    sizeof(message->keyboard)) {
+			dev_warn_ratelimited(&applespi->spi->dev,
+					     "Received corrupted packet (keyboard message too short: %u)\n",
+					     le16_to_cpu(message->length));
+			goto msg_complete;
+		}
+
 		applespi_handle_keyboard_event(applespi, &message->keyboard);
 
 	} else if (packet->flags == PACKET_TYPE_READ &&
@@ -1691,6 +1712,9 @@ static int applespi_get_saved_bl_level(struct applespi_data *applespi)
 	unsigned long efi_data_len;
 	efi_status_t sts;
 
+	if (!efi_enabled(EFI_RUNTIME_SERVICES) || !efi.get_variable)
+		return -ENODEV;
+
 	efi_data_len = sizeof(efi_data);
 	sts = efi.get_variable(EFI_BL_LEVEL_NAME, &EFI_BL_LEVEL_GUID, NULL,
 			       &efi_data_len, &efi_data);
@@ -1698,12 +1722,13 @@ static int applespi_get_saved_bl_level(struct applespi_data *applespi)
 		int err = sts == EFI_NOT_FOUND ? -ENOENT : -EIO;
 		if (sts != EFI_NOT_FOUND)
 			dev_warn(&applespi->spi->dev,
-				 "Error getting backlight level from EFI vars: %ld\n",
+				 "Error getting backlight level from EFI vars: %lu\n",
 				 sts);
 		return err;
 	}
 
-	return efi_data;
+	/* a corrupt value would overflow the scaling in applespi_set_bl_level */
+	return min_t(unsigned int, efi_data, KBD_BL_LEVEL_MAX);
 }
 
 static void applespi_save_bl_level(struct applespi_data *applespi,
@@ -1713,6 +1738,9 @@ static void applespi_save_bl_level(struct applespi_data *applespi,
 	unsigned long efi_data_len;
 	u16 efi_data;
 	efi_status_t sts;
+
+	if (!efi_enabled(EFI_RUNTIME_SERVICES) || !efi.set_variable_nonblocking)
+		return;
 
 	/* Save keyboard backlight level */
 	efi_data = (u16)level;
@@ -1725,16 +1753,16 @@ static void applespi_save_bl_level(struct applespi_data *applespi,
 					   efi_data_len, &efi_data);
 	if (sts != EFI_SUCCESS)
 		dev_warn(&applespi->spi->dev,
-			 "Error saving backlight level to EFI vars: %ld\n", sts);
+			 "Error saving backlight level to EFI vars: %lu\n", sts);
 }
 
 static void applespi_enable_early_event_tracing(struct device *dev)
 {
-	char *buf, *event;
+	char *orig, *buf, *event;
 	int sts;
 
 	if (trace_event && trace_event[0]) {
-		buf = kstrdup(trace_event, GFP_KERNEL);
+		orig = buf = kstrdup(trace_event, GFP_KERNEL);
 		if (!buf)
 			return;
 
@@ -1748,7 +1776,7 @@ static void applespi_enable_early_event_tracing(struct device *dev)
 			}
 		}
 
-		kfree(buf);
+		kfree(orig);
 	}
 }
 
