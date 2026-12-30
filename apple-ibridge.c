@@ -307,12 +307,22 @@ int appleib_register_hid_driver(struct appleib_device *ib_dev,
 		if (rc) {
 			/*
 			 * Roll back only the new attachment; the drivers that
-			 * were already attached keep the device. If it still
-			 * won't start it stays stopped until appleib_hid_remove.
+			 * were already attached keep the device. Retry starting
+			 * the device without the new driver; if that still fails,
+			 * log it loudly and leave the device stopped until
+			 * appleib_hid_remove.
 			 */
 			appleib_remove_driver_attachments(ib_dev, dev_info,
 							  driver);
-			appleib_start_hid_events(dev_info);
+			rc = appleib_start_hid_events(dev_info);
+			if (rc)
+				dev_err(LOG_DEV(ib_dev),
+					"failed to restart HID device '%s' "
+					"after rolling back driver '%s': %d; "
+					"device stays stopped until "
+					"appleib_hid_remove\n",
+					dev_info->device->name, driver->name,
+					rc);
 		}
 	}
 
