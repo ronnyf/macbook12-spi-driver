@@ -27,7 +27,8 @@ if ! mounted_under 0000:03:00.0; then
 fi
 
 # bcachefs names all its disks in one source, joined by ':'.
-cat() { printf '%s:%s /mnt bcachefs rw 0 0\n' "$mount_dev" "$mount_dev"; }
+# /dev/null stands for a first disk that does not match.
+cat() { printf '/dev/null:%s /mnt bcachefs rw 0 0\n' "$mount_dev"; }
 
 if ! mounted_under 0000:03:00.0; then
     echo "mounted_under did not split the bcachefs source" >&2
