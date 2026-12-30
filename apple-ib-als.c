@@ -136,6 +136,8 @@ static int appleals_get_field_value_for_usage(struct hid_field *field,
 
 	for (u = 0; u < field->maxusage; u++) {
 		if (field->usage[u].hid == usage) {
+			if (u + field->logical_minimum < 0)
+				return -EINVAL;
 			*value = u + field->logical_minimum;
 			return 0;
 		}
@@ -349,15 +351,32 @@ static int appleals_write_raw(struct iio_dev *iio_dev,
 	int rc;
 
 	switch (mask) {
-	case IIO_CHAN_INFO_SAMP_FREQ:
+	case IIO_CHAN_INFO_SAMP_FREQ: {
+		struct hid_field *field;
+		s64 interval;
+
 		/* 1e9 / µHz gives the interval in ms */
 		freq_uhz = (s64)val * 1000000 + val2;
-		if (freq_uhz <= 0 || freq_uhz > 1000000000)
+		if (freq_uhz <= 0)
 			return -EINVAL;
+
+		interval = div64_s64(1000000000LL, freq_uhz);
+
+		field = appleib_find_report_field(als_dev->cfg_report,
+						  HID_USAGE_SENSOR_PROP_REPORT_INTERVAL);
+		if (field) {
+			if (interval < field->logical_minimum ||
+			    interval > field->logical_maximum)
+				return -EINVAL;
+		} else if (freq_uhz > 1000000000) {
+			return -EINVAL;
+		}
+
 		rc = appleals_set_config(als_dev,
 					 HID_USAGE_SENSOR_PROP_REPORT_INTERVAL,
-					 div64_s64(1000000000LL, freq_uhz));
+					 (__s32)interval);
 		return rc;
+	}
 
 	case IIO_CHAN_INFO_HYSTERESIS:
 		if (val == APPLEALS_DYN_SENS) {
@@ -633,7 +652,7 @@ static int appleals_platform_probe(struct platform_device *pdev)
 	struct appleals_device *als_dev;
 	int rc;
 
-	if (!ddata)
+	if (!ddata || !ddata->ib_dev)
 		return -EINVAL;
 	ib_dev = ddata->ib_dev;
 
