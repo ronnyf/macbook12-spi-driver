@@ -31,43 +31,154 @@ jobs:
       - name: Build modules
         run: make all
 
+  # Builds the source tarball and the prebuilt DKMS pacman package from
+  # it, so both ship byte-identical source. The package is source-only:
+  # the dkms pacman hooks build the modules for every installed kernel.
   release:
     needs: build
     runs-on: ubuntu-latest
+    container:
+      image: archlinux:base-devel
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
+      - name: Install build tools
+        run: |
+          pacman -Syu --noconfirm --needed git sudo
+
+      - name: Create builder user
+        run: |
+          useradd -m builder
+          echo 'builder ALL=(ALL) NOPASSWD: ALL' >> /etc/sudoers
+
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - name: Extract version
+      - name: Extract version from tag
         id: version
-        run: echo "version=${GITHUB_REF#refs/tags/v}" >> $GITHUB_OUTPUT
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Version=${VERSION}"
 
-      - name: Create tarball
+      - name: Create source tarball
+        id: tarball
         run: |
           PKGNAME=applespi
-          PKGVER=${{ steps.version.outputs.version }}
+          PKGVER="${{ steps.version.outputs.version }}"
           tar czf "${PKGNAME}-${PKGVER}.tar.gz" \
             --exclude-vcs \
             --exclude='*.tar.gz' \
             --exclude='.github' \
             --exclude='./scripts' \
             .
+          SHA256=$(sha256sum "${PKGNAME}-${PKGVER}.tar.gz" | awk '{print $1}')
+          echo "tarball=${PKGNAME}-${PKGVER}.tar.gz" >> "$GITHUB_OUTPUT"
+          echo "sha256=${SHA256}" >> "$GITHUB_OUTPUT"
+          ls -lh "${PKGNAME}-${PKGVER}.tar.gz"
 
-      - name: Generate checksum and release PKGBUILD
+      - name: Patch PKGBUILD for the local tarball
         run: |
-          PKGNAME=applespi
-          PKGVER=${{ steps.version.outputs.version }}
-          sha256sum "${PKGNAME}-${PKGVER}.tar.gz" > "${PKGNAME}-${PKGVER}.tar.gz.sha256"
-          mkdir dist
-          SUM=$(cut -d' ' -f1 "${PKGNAME}-${PKGVER}.tar.gz.sha256")
-          sed "s/^sha256sums=.*/sha256sums=('${SUM}')/" PKGBUILD > dist/PKGBUILD
-          grep -qx "sha256sums=('${SUM}')" dist/PKGBUILD
+          # makepkg uses a source file already present in the build
+          # directory instead of downloading it, so point the source at
+          # the tarball just built and fill in its checksum.
+          sed -i "s|^source=.*|source=(\"\${pkgname}-\${pkgver}.tar.gz\")|" PKGBUILD
+          sed -i "s|^sha256sums=.*|sha256sums=('${{ steps.tarball.outputs.sha256 }}')|" PKGBUILD
+          grep -E '^(pkgname|pkgver|pkgrel|source|sha256sums)=' PKGBUILD
+          grep -qE "^sha256sums=\('[0-9a-f]{64}'\)$" PKGBUILD
+
+      - name: Build pacman package
+        id: pacman
+        run: |
+          chown -R builder:builder .
+          sudo -u builder makepkg --noconfirm --nodeps -f
+          PKGFILE=$(ls applespi-*.pkg.tar.zst | head -1)
+          [ -n "$PKGFILE" ] || { echo "ERROR: no .pkg.tar.zst produced"; exit 1; }
+          echo "pkg=${PKGFILE}" >> "$GITHUB_OUTPUT"
+          ls -lh "${PKGFILE}"
+          echo "--- package contents ---"
+          bsdtar -tf "${PKGFILE}" | head -40
+
+      - name: Generate .SRCINFO
+        run: |
+          sudo -u builder makepkg --printsrcinfo > .SRCINFO
+          cat .SRCINFO
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
-          files: |
-            applespi-${{ steps.version.outputs.version }}.tar.gz
-            applespi-${{ steps.version.outputs.version }}.tar.gz.sha256
-            dist/PKGBUILD
+          tag_name: ${{ github.ref_name }}
+          name: "Release ${{ steps.version.outputs.version }}"
           generate_release_notes: true
+          body: |
+            ## Install on Arch Linux / CachyOS
+
+            **Option 1 — install the prebuilt package:**
+            ```bash
+            curl -LO https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/${{ steps.pacman.outputs.pkg }}
+            sudo pacman -U ${{ steps.pacman.outputs.pkg }}
+            ```
+
+            **Option 2 — build from PKGBUILD with `makepkg`:**
+            ```bash
+            curl -LO https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/PKGBUILD
+            makepkg -si
+            ```
+
+            DKMS rebuilds the modules automatically on each kernel update.
+            Make sure the matching headers are installed for your kernel
+            (`linux-headers`, `linux-cachyos-headers`, etc.).
+          files: |
+            ${{ steps.tarball.outputs.tarball }}
+            ${{ steps.pacman.outputs.pkg }}
+            PKGBUILD
+            .SRCINFO
+
+  # Builds the .deb from the release tarball the Arch job already
+  # published, so both packages ship byte-identical source.
+  deb:
+    name: Build Debian package
+    needs: release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Download the release source tarball
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "${{ github.ref_name }}" -R "${GITHUB_REPOSITORY}" \
+            -p 'applespi-*.tar.gz'
+          ls -lh ./*.tar.gz
+
+      - name: Build .deb
+        id: deb
+        run: |
+          set -eu
+          VERSION="${{ needs.release.outputs.version }}"
+          # The release tarball is made from the repo root, so it unpacks
+          # into the current directory rather than a top-level folder.
+          mkdir -p _src
+          tar -xzf applespi-*.tar.gz -C _src
+          [ -f _src/dkms.conf ] || { echo "ERROR: tarball did not unpack"; exit 1; }
+          sh scripts/build-deb.sh _src "$VERSION" "$VERSION"
+          echo "deb=applespi_${VERSION}_all.deb" >> "$GITHUB_OUTPUT"
+
+      - name: Append the .deb to the release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        with:
+          tag_name: ${{ github.ref_name }}
+          append_body: true
+          body: |
+
+            ## Install on Debian / Ubuntu
+
+            ```bash
+            curl -LO https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/${{ steps.deb.outputs.deb }}
+            sudo apt install dkms linux-headers-generic
+            sudo dpkg -i ${{ steps.deb.outputs.deb }}
+            ```
+
+            If the kernel headers are installed afterwards, run `sudo dkms autoinstall`.
+          files: ${{ steps.deb.outputs.deb }}

@@ -24,7 +24,7 @@ From a checkout of this repo, as root:
 ```
 sudo make dkms-install
 ```
-This stages a clean copy in `/usr/src/applespi-1.0.0` and runs `dkms install`
+This stages a clean copy in `/usr/src/applespi-1.0.1` and runs `dkms install`
 for all four modules; DKMS rebuilds them on future kernel upgrades. It also
 writes `/etc/modprobe.d/apple-ibridge.conf` with `blacklist hid-sensor-hub`,
 so the ALS interface is claimed by `apple_ib_als` rather than the generic
@@ -44,8 +44,8 @@ the DKMS source and `/etc/modprobe.d/apple-ibridge.conf`.
 Manual DKMS alternative (as root):
 ```
 apt install dkms
-git clone https://github.com/ronnyf/macbook12-spi-driver.git /usr/src/applespi-1.0.0
-dkms install -m applespi -v 1.0.0
+git clone https://github.com/ronnyf/macbook12-spi-driver.git /usr/src/applespi-1.0.1
+dkms install -m applespi -v 1.0.1
 printf '%s\n' 'blacklist hid-sensor-hub' > /etc/modprobe.d/apple-ibridge.conf
 ```
 Use the initramfs step above as well when needed, and remove the blacklist file
@@ -70,14 +70,34 @@ The package is source-only: the `dkms` pacman hooks build and install the
 modules for every installed kernel and rebuild them on kernel updates. Install
 the headers for each kernel you boot (`linux-headers`, `linux-lts-headers`, ...).
 
-Download the `PKGBUILD` from the latest [GitHub Release](https://github.com/ronnyf/macbook12-spi-driver/releases)
-(it carries the release tarball's sha256) and build it in an empty directory:
+Install the prebuilt package from the latest [GitHub Release](https://github.com/ronnyf/macbook12-spi-driver/releases):
+
+```bash
+curl -LO https://github.com/ronnyf/macbook12-spi-driver/releases/latest/download/applespi-1.0.1-1-x86_64.pkg.tar.zst
+sudo pacman -U applespi-1.0.1-1-x86_64.pkg.tar.zst
+```
+
+Or download the `PKGBUILD` from the latest release (it carries the release
+tarball's sha256) and build it in an empty directory:
 
 ```bash
 mkdir applespi && cd applespi
 wget https://github.com/ronnyf/macbook12-spi-driver/releases/latest/download/PKGBUILD
 makepkg -si
 ```
+
+Debian/Ubuntu package:
+----------------------
+The `.deb` from a [GitHub Release](https://github.com/ronnyf/macbook12-spi-driver/releases)
+is also source-only DKMS: its maintainer scripts run `dkms add` and `dkms install`
+for every kernel with headers installed, and remove the modules on uninstall.
+
+```bash
+sudo apt install dkms linux-headers-generic
+sudo dpkg -i applespi_1.0.1_all.deb
+```
+
+If the kernel headers are installed afterwards, run `sudo dkms autoinstall`.
 
 To build from the repository locally:
 
