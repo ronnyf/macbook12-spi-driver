@@ -144,8 +144,8 @@ static int appleals_get_field_value_for_usage(struct hid_field *field,
 	return -ENOENT;
 }
 
-static int appleals_get_field_value(struct appleals_device *als_dev,
-				    struct hid_field *field, __s32 *value)
+static __s32 appleals_get_field_value(struct appleals_device *als_dev,
+				      struct hid_field *field)
 {
 	hid_hw_request(als_dev->hid_dev, field->report, HID_REQ_GET_REPORT);
 	/*
@@ -155,8 +155,7 @@ static int appleals_get_field_value(struct appleals_device *als_dev,
 	 */
 	hid_hw_wait(als_dev->hid_dev);
 
-	*value = field->value[0];
-	return 0;
+	return field->value[0];
 }
 
 static void appleals_set_field_value(struct appleals_device *als_dev,
@@ -175,7 +174,9 @@ static int appleals_get_config(struct appleals_device *als_dev,
 	if (!field)
 		return -EINVAL;
 
-	return appleals_get_field_value(als_dev, field, value);
+	*value = appleals_get_field_value(als_dev, field);
+
+	return 0;
 }
 
 static int appleals_set_config(struct appleals_device *als_dev,
@@ -278,9 +279,10 @@ static int appleals_enable_events(struct iio_trigger *trig, bool enable)
 	als_dev->events_enabled = enable;
 
 	/* if the sensor was enabled, push an initial value */
-	if (enable &&
-	    !appleals_get_field_value(als_dev, als_dev->illum_field, &value))
+	if (enable) {
+		value = appleals_get_field_value(als_dev, als_dev->illum_field);
 		appleals_push_new_value(als_dev, value);
+	}
 
 	return 0;
 }
@@ -296,9 +298,8 @@ static int appleals_read_raw(struct iio_dev *iio_dev,
 
 	switch (mask) {
 	case IIO_CHAN_INFO_PROCESSED:
-		rc = appleals_get_field_value(als_dev, als_dev->illum_field,
-					      val);
-		return rc ? rc : IIO_VAL_INT;
+		*val = appleals_get_field_value(als_dev, als_dev->illum_field);
+		return IIO_VAL_INT;
 
 	case IIO_CHAN_INFO_SAMP_FREQ:
 		rc = appleals_get_config(als_dev,
@@ -362,10 +363,9 @@ static int appleals_write_raw(struct iio_dev *iio_dev,
 		if (val == APPLEALS_DYN_SENS) {
 			if (als_dev->cur_hysteresis != APPLEALS_DYN_SENS) {
 				als_dev->cur_hysteresis = val;
-				if (!appleals_get_field_value(als_dev,
-						als_dev->illum_field, &illum))
-					appleals_update_dyn_sensitivity(als_dev,
-									illum);
+				illum = appleals_get_field_value(als_dev,
+							als_dev->illum_field);
+				appleals_update_dyn_sensitivity(als_dev, illum);
 			}
 
 			return 0;
