@@ -136,8 +136,6 @@ static int appleals_get_field_value_for_usage(struct hid_field *field,
 
 	for (u = 0; u < field->maxusage; u++) {
 		if (field->usage[u].hid == usage) {
-			if (u + field->logical_minimum < 0)
-				return -EINVAL;
 			*value = u + field->logical_minimum;
 			return 0;
 		}
@@ -364,7 +362,8 @@ static int appleals_write_raw(struct iio_dev *iio_dev,
 
 		field = appleib_find_report_field(als_dev->cfg_report,
 						  HID_USAGE_SENSOR_PROP_REPORT_INTERVAL);
-		if (field) {
+		if (field && field->logical_minimum > 0 &&
+		    field->logical_maximum >= field->logical_minimum) {
 			if (interval < field->logical_minimum ||
 			    interval > field->logical_maximum)
 				return -EINVAL;
