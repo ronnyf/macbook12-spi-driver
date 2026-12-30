@@ -282,7 +282,6 @@ int appleib_register_hid_driver(struct appleib_device *ib_dev,
 {
 	struct appleib_hid_drv_info *drv_info;
 	struct appleib_hid_dev_info *dev_info;
-	struct appleib_hid_dev_info *tmp;
 	int rc;
 
 	if (!driver->probe)
@@ -299,14 +298,32 @@ int appleib_register_hid_driver(struct appleib_device *ib_dev,
 
 	list_add_tail_rcu(&drv_info->entry, &ib_dev->hid_drivers);
 
-	list_for_each_entry_safe(dev_info, tmp, &ib_dev->hid_devices, entry) {
+	list_for_each_entry(dev_info, &ib_dev->hid_devices, entry) {
 		appleib_stop_hid_events(dev_info);
 
 		appleib_probe_driver(drv_info, dev_info);
 
 		rc = appleib_start_hid_events(dev_info);
-		if (rc)
-			appleib_remove_device(ib_dev, dev_info);
+		if (rc) {
+			/*
+			 * Roll back only the new attachment; the drivers that
+			 * were already attached keep the device. Retry starting
+			 * the device without the new driver; if that still fails,
+			 * log it loudly and leave the device stopped until
+			 * appleib_hid_remove.
+			 */
+			appleib_remove_driver_attachments(ib_dev, dev_info,
+							  driver);
+			rc = appleib_start_hid_events(dev_info);
+			if (rc)
+				dev_err(LOG_DEV(ib_dev),
+					"failed to restart HID device '%s' "
+					"after rolling back driver '%s': %d; "
+					"device stays stopped until "
+					"appleib_hid_remove\n",
+					dev_info->device->name, driver->name,
+					rc);
+		}
 	}
 
 	mutex_unlock(&ib_dev->update_lock);
@@ -771,6 +788,7 @@ static struct appleib_device *appleib_alloc_device(struct device *dev,
 {
 	struct appleib_device *ib_dev;
 	acpi_status sts;
+	int rc;
 
 	ib_dev = devm_kzalloc(dev, sizeof(*ib_dev), GFP_KERNEL);
 	if (!ib_dev)
@@ -779,10 +797,14 @@ static struct appleib_device *appleib_alloc_device(struct device *dev,
 	INIT_LIST_HEAD(&ib_dev->hid_drivers);
 	INIT_LIST_HEAD(&ib_dev->hid_devices);
 	mutex_init(&ib_dev->update_lock);
-	init_srcu_struct(&ib_dev->lists_srcu);
-	devm_add_action_or_reset(dev,
-				 appleib_srcu_cleanup,
-				 &ib_dev->lists_srcu);
+	rc = init_srcu_struct(&ib_dev->lists_srcu);
+	if (rc)
+		return ERR_PTR(rc);
+	rc = devm_add_action_or_reset(dev,
+				      appleib_srcu_cleanup,
+				      &ib_dev->lists_srcu);
+	if (rc)
+		return ERR_PTR(rc);
 
 	ib_dev->acpi_dev = adev;
 
@@ -823,7 +845,7 @@ static int appleib_probe(struct acpi_device *acpi)
 		return -ENODEV;
 
 	ib_dev = appleib_alloc_device(dev, acpi_dev);
-	if (IS_ERR_OR_NULL(ib_dev))
+	if (IS_ERR(ib_dev))
 		return PTR_ERR(ib_dev);
 
 	memcpy(ib_dev->subdevs, appleib_subdevs,
