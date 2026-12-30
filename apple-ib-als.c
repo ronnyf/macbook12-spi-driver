@@ -349,33 +349,15 @@ static int appleals_write_raw(struct iio_dev *iio_dev,
 	int rc;
 
 	switch (mask) {
-	case IIO_CHAN_INFO_SAMP_FREQ: {
-		struct hid_field *field;
-		s64 interval;
-
+	case IIO_CHAN_INFO_SAMP_FREQ:
 		/* 1e9 / µHz gives the interval in ms */
 		freq_uhz = (s64)val * 1000000 + val2;
-		if (freq_uhz <= 0)
+		if (freq_uhz <= 0 || freq_uhz > 1000000000)
 			return -EINVAL;
-
-		interval = div64_s64(1000000000LL, freq_uhz);
-
-		field = appleib_find_report_field(als_dev->cfg_report,
-						  HID_USAGE_SENSOR_PROP_REPORT_INTERVAL);
-		if (field && field->logical_minimum > 0 &&
-		    field->logical_maximum >= field->logical_minimum) {
-			if (interval < field->logical_minimum ||
-			    interval > field->logical_maximum)
-				return -EINVAL;
-		} else if (freq_uhz > 1000000000) {
-			return -EINVAL;
-		}
-
 		rc = appleals_set_config(als_dev,
 					 HID_USAGE_SENSOR_PROP_REPORT_INTERVAL,
-					 (__s32)interval);
+					 div64_s64(1000000000LL, freq_uhz));
 		return rc;
-	}
 
 	case IIO_CHAN_INFO_HYSTERESIS:
 		if (val == APPLEALS_DYN_SENS) {
