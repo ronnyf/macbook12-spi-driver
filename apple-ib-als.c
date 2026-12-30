@@ -149,11 +149,11 @@ static int appleals_get_field_value(struct appleals_device *als_dev,
 {
 	hid_hw_request(als_dev->hid_dev, field->report, HID_REQ_GET_REPORT);
 	/*
-	 * shortcut: only a timeout is detected, a stalled GET_REPORT returns
-	 * the last value; switch to hid_hw_raw_request() if that matters
+	 * shortcut: hid_hw_wait() returns void, so a failed or timed-out
+	 * GET_REPORT returns the last value; switch to hid_hw_raw_request()
+	 * if errors must reach userspace
 	 */
-	if (hid_hw_wait(als_dev->hid_dev))
-		return -EIO;
+	hid_hw_wait(als_dev->hid_dev);
 
 	*value = field->value[0];
 	return 0;
