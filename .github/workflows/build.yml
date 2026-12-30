@@ -48,7 +48,17 @@ jobs:
 
       - name: Install toolchain and kernel headers
         run: |
-          pacman -Syu --noconfirm --needed git bc cpio ${{ matrix.package }}
+          pacman -Syu --noconfirm --needed git bc cpio
+          if [ "${{ matrix.cachyos }}" = true ]; then
+            # linux-cachyos-headers depends on pahole>=1:1.32-2, which
+            # only the CachyOS repo carries and pacman will not upgrade
+            # from there. pahole is only needed to build the kernel
+            # itself, not out-of-tree modules, so skip dependency
+            # resolution for this compile check.
+            pacman -S --noconfirm --needed --nodeps ${{ matrix.package }}
+          else
+            pacman -S --noconfirm --needed ${{ matrix.package }}
+          fi
 
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
