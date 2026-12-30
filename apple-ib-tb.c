@@ -155,8 +155,8 @@ struct appletb_device {
 	unsigned char		pnd_tb_mode;
 	unsigned char		cur_tb_disp;
 	unsigned char		pnd_tb_disp;
+	/* one autopm ref held; worker-only, or with the worker cancelled */
 	bool			tb_autopm_off;
-	bool			restore_autopm;
 	struct delayed_work	tb_work;
 	/* protects most of the above */
 	spinlock_t		tb_lock;
@@ -216,7 +216,9 @@ static int appletb_send_hid_report(struct appletb_report_info *rinfo,
 
 	kfree(buffer);
 
-	return (rc > 0) ? 0 : rc;
+	if (rc < 0)
+		return rc;
+	return rc == size ? 0 : -EIO;
 }
 
 static bool appletb_disable_autopm(struct appletb_report_info *rinfo)
@@ -262,6 +264,7 @@ static int appletb_set_tb_disp(struct appletb_device *tb_dev,
 {
 	unsigned char report[] = { 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
 	int rc;
+	bool got = false;
 
 	if (!tb_dev->disp_info.usb_iface)
 		return -ENOTCONN;
@@ -270,10 +273,10 @@ static int appletb_set_tb_disp(struct appletb_device *tb_dev,
 	 * Keep the USB interface powered on while the touch bar display is on
 	 * for better responsiveness.
 	 */
-	if (disp != APPLETB_CMD_DISP_OFF &&
-	    tb_dev->cur_tb_disp == APPLETB_CMD_DISP_OFF)
-		tb_dev->tb_autopm_off =
-			appletb_disable_autopm(&tb_dev->disp_info);
+	if (disp != APPLETB_CMD_DISP_OFF && !tb_dev->tb_autopm_off) {
+		got = appletb_disable_autopm(&tb_dev->disp_info);
+		tb_dev->tb_autopm_off = got;
+	}
 
 	report[0] = tb_dev->disp_info.report_id;
 	report[2] = disp;
@@ -287,12 +290,14 @@ static int appletb_set_tb_disp(struct appletb_device *tb_dev,
 			"Failed to set touch bar display to %u (%d)\n", disp,
 			rc);
 
-	if (disp == APPLETB_CMD_DISP_OFF &&
-	    tb_dev->cur_tb_disp != APPLETB_CMD_DISP_OFF) {
-		if (tb_dev->tb_autopm_off) {
-			usb_autopm_put_interface(tb_dev->disp_info.usb_iface);
-			tb_dev->tb_autopm_off = false;
-		}
+	if (rc < 0 && got) {
+		usb_autopm_put_interface(tb_dev->disp_info.usb_iface);
+		tb_dev->tb_autopm_off = false;
+	}
+
+	if (disp == APPLETB_CMD_DISP_OFF && rc == 0 && tb_dev->tb_autopm_off) {
+		usb_autopm_put_interface(tb_dev->disp_info.usb_iface);
+		tb_dev->tb_autopm_off = false;
 	}
 
 	return rc;
@@ -312,7 +317,10 @@ static bool appletb_any_tb_key_pressed(struct appletb_device *tb_dev)
 
 static void appletb_schedule_tb_update(struct appletb_device *tb_dev, s64 secs)
 {
-	schedule_delayed_work(&tb_dev->tb_work, msecs_to_jiffies(secs * 1000));
+	/* Clamp to INT_MAX: msecs_to_jiffies() treats larger values as never;
+	 * the worker re-arms when it fires early. */
+	schedule_delayed_work(&tb_dev->tb_work,
+		msecs_to_jiffies(min_t(s64, secs * 1000, INT_MAX)));
 }
 
 static void appletb_set_tb_worker(struct work_struct *work)
@@ -323,17 +331,20 @@ static void appletb_set_tb_worker(struct work_struct *work)
 	unsigned char pending_mode;
 	unsigned char pending_disp;
 	unsigned char current_disp;
-	bool restore_autopm;
 	bool any_tb_key_pressed, need_reschedule;
 	int rc1 = 1, rc2 = 1;
 	unsigned long flags;
 
 	spin_lock_irqsave(&tb_dev->tb_lock, flags);
 
+	if (!tb_dev->active) {
+		spin_unlock_irqrestore(&tb_dev->tb_lock, flags);
+		return;
+	}
+
 	/* handle explicit mode-change request */
 	pending_mode = tb_dev->pnd_tb_mode;
 	pending_disp = tb_dev->pnd_tb_disp;
-	restore_autopm = tb_dev->restore_autopm;
 
 	spin_unlock_irqrestore(&tb_dev->tb_lock, flags);
 
@@ -344,9 +355,6 @@ static void appletb_set_tb_worker(struct work_struct *work)
 		msleep(25);
 	if (pending_disp != APPLETB_CMD_DISP_NONE)
 		rc2 = appletb_set_tb_disp(tb_dev, pending_disp);
-
-	if (restore_autopm && tb_dev->tb_autopm_off)
-		appletb_disable_autopm(&tb_dev->disp_info);
 
 	spin_lock_irqsave(&tb_dev->tb_lock, flags);
 
@@ -370,8 +378,6 @@ static void appletb_set_tb_worker(struct work_struct *work)
 			need_reschedule = true;
 	}
 	current_disp = tb_dev->cur_tb_disp;
-
-	tb_dev->restore_autopm = false;
 
 	/* calculate time left to next timeout */
 	if (tb_dev->idle_timeout == -2 || tb_dev->idle_timeout == 0)
@@ -582,6 +588,7 @@ static ssize_t idle_timeout_store(struct device *dev,
 {
 	struct appletb_device *tb_dev =
 		appleib_get_drvdata(dev_get_drvdata(dev), &appletb_hid_driver);
+	unsigned long flags;
 	long new;
 	int rc;
 
@@ -589,8 +596,11 @@ static ssize_t idle_timeout_store(struct device *dev,
 	if (rc || new > INT_MAX || new < -2)
 		return -EINVAL;
 
+	spin_lock_irqsave(&tb_dev->tb_lock, flags);
 	appletb_set_idle_timeout(tb_dev, new);
-	appletb_update_touchbar(tb_dev, true);
+	if (tb_dev->active)
+		appletb_update_touchbar_no_lock(tb_dev, true);
+	spin_unlock_irqrestore(&tb_dev->tb_lock, flags);
 
 	return size;
 }
@@ -622,6 +632,7 @@ static ssize_t dim_timeout_store(struct device *dev,
 {
 	struct appletb_device *tb_dev =
 		appleib_get_drvdata(dev_get_drvdata(dev), &appletb_hid_driver);
+	unsigned long flags;
 	long new;
 	int rc;
 
@@ -629,8 +640,11 @@ static ssize_t dim_timeout_store(struct device *dev,
 	if (rc || new > INT_MAX || new < -2)
 		return -EINVAL;
 
+	spin_lock_irqsave(&tb_dev->tb_lock, flags);
 	appletb_set_dim_timeout(tb_dev, new);
-	appletb_update_touchbar(tb_dev, true);
+	if (tb_dev->active)
+		appletb_update_touchbar_no_lock(tb_dev, true);
+	spin_unlock_irqrestore(&tb_dev->tb_lock, flags);
 
 	return size;
 }
@@ -649,6 +663,7 @@ static ssize_t fnmode_store(struct device *dev, struct device_attribute *attr,
 {
 	struct appletb_device *tb_dev =
 		appleib_get_drvdata(dev_get_drvdata(dev), &appletb_hid_driver);
+	unsigned long flags;
 	long new;
 	int rc;
 
@@ -656,8 +671,11 @@ static ssize_t fnmode_store(struct device *dev, struct device_attribute *attr,
 	if (rc || new > APPLETB_FN_MODE_MAX || new < 0)
 		return -EINVAL;
 
+	spin_lock_irqsave(&tb_dev->tb_lock, flags);
 	tb_dev->fn_mode = new;
-	appletb_update_touchbar(tb_dev, false);
+	if (tb_dev->active)
+		appletb_update_touchbar_no_lock(tb_dev, false);
+	spin_unlock_irqrestore(&tb_dev->tb_lock, flags);
 
 	return size;
 }
@@ -949,10 +967,6 @@ static int appletb_fill_report_info(struct appletb_device *tb_dev,
 		return -ENODEV;
 	}
 
-	report_info->hdev = hdev;
-
-	report_info->usb_iface = usb_get_intf(usb_iface);
-
 	/*
 	 * Endpoint 0 is the default control endpoint, which is always present
 	 * on every USB device per the USB specification. HID control transfers
@@ -971,6 +985,10 @@ static int appletb_fill_report_info(struct appletb_device *tb_dev,
 	default:
 		return -EINVAL;
 	}
+
+	/* take references only once nothing can fail */
+	report_info->hdev = hdev;
+	report_info->usb_iface = usb_get_intf(usb_iface);
 
 	return 1;
 }
@@ -1080,6 +1098,11 @@ mark_inactive:
 	appletb_mark_active(tb_dev, false);
 	cancel_delayed_work_sync(&tb_dev->tb_work);
 
+	if (tb_dev->tb_autopm_off) {
+		usb_autopm_put_interface(tb_dev->disp_info.usb_iface);
+		tb_dev->tb_autopm_off = false;
+	}
+
 	report_info = appletb_get_report_info(tb_dev, hdev);
 	if (report_info) {
 		usb_put_intf(report_info->usb_iface);
@@ -1098,19 +1121,23 @@ static void appletb_remove(struct hid_device *hdev)
 
 	if ((hdev == tb_dev->mode_info.hdev && tb_dev->disp_info.hdev) ||
 	    (hdev == tb_dev->disp_info.hdev && tb_dev->mode_info.hdev)) {
+		/* stop event handlers and sysfs from re-arming tb_work */
+		appletb_mark_active(tb_dev, false);
+
 		sysfs_remove_group(&tb_dev->mode_info.hdev->dev.kobj,
 				   &appletb_attr_group);
 
 		input_unregister_handler(&tb_dev->inp_handler);
 
 		cancel_delayed_work_sync(&tb_dev->tb_work);
+		/* deliberate (8f2fe45): touches off, display left lit */
 		appletb_set_tb_mode(tb_dev, APPLETB_CMD_MODE_OFF);
 		appletb_set_tb_disp(tb_dev, APPLETB_CMD_DISP_ON);
 
-		if (tb_dev->tb_autopm_off)
+		if (tb_dev->tb_autopm_off) {
 			usb_autopm_put_interface(tb_dev->disp_info.usb_iface);
-
-		appletb_mark_active(tb_dev, false);
+			tb_dev->tb_autopm_off = false;
+		}
 
 		dev_info(tb_dev->log_dev, "Touchbar deactivated\n");
 	}
@@ -1159,7 +1186,7 @@ static int appletb_suspend(struct hid_device *hdev, pm_message_t message)
 
 	spin_unlock_irqrestore(&tb_dev->tb_lock, flags);
 
-	flush_delayed_work(&tb_dev->tb_work);
+	cancel_delayed_work_sync(&tb_dev->tb_work);
 
 	if (!all_suspended)
 		return 0;
@@ -1176,6 +1203,12 @@ static int appletb_suspend(struct hid_device *hdev, pm_message_t message)
 	if (message.event == PM_EVENT_SUSPEND) {
 		appletb_set_tb_mode(tb_dev, APPLETB_CMD_MODE_OFF);
 		appletb_set_tb_disp(tb_dev, APPLETB_CMD_DISP_OFF);
+	}
+
+	/* drop the ref either way; resume's DISP_ON takes a fresh one */
+	if (tb_dev->tb_autopm_off) {
+		usb_autopm_put_interface(tb_dev->disp_info.usb_iface);
+		tb_dev->tb_autopm_off = false;
 	}
 
 	spin_lock_irqsave(&tb_dev->tb_lock, flags);
@@ -1198,8 +1231,8 @@ static int appletb_reset_resume(struct hid_device *hdev)
 	unsigned long flags;
 
 	/*
-	 * Restore touch bar state. Note that autopm state is preserved, no need
-	 * explicitly restore that here.
+	 * Restore touch bar state. Suspend dropped the autopm ref; the forced
+	 * update's DISP_ON takes it again.
 	 */
 	report_info = appletb_get_report_info(tb_dev, hdev);
 	if (!report_info)
@@ -1212,7 +1245,6 @@ static int appletb_reset_resume(struct hid_device *hdev)
 	if ((tb_dev->mode_info.hdev && !tb_dev->mode_info.suspended) &&
 	    (tb_dev->disp_info.hdev && !tb_dev->disp_info.suspended)) {
 		tb_dev->active = true;
-		tb_dev->restore_autopm = true;
 		tb_dev->last_event_time = ktime_get();
 
 		appletb_update_touchbar_no_lock(tb_dev, true);
@@ -1223,6 +1255,16 @@ static int appletb_reset_resume(struct hid_device *hdev)
 	spin_unlock_irqrestore(&tb_dev->tb_lock, flags);
 
 	return 0;
+}
+
+static int appletb_resume(struct hid_device *hdev)
+{
+	struct appletb_device *tb_dev =
+		appleib_get_drvdata(hid_get_drvdata(hdev), &appletb_hid_driver);
+	struct appletb_report_info *info =
+		appletb_get_report_info(tb_dev, hdev);
+
+	return info && info->suspended ? appletb_reset_resume(hdev) : 0;
 }
 #endif
 
@@ -1257,6 +1299,7 @@ static struct hid_driver appletb_hid_driver = {
 	.input_configured = appletb_input_configured,
 #ifdef CONFIG_PM
 	.suspend = appletb_suspend,
+	.resume = appletb_resume,
 	.reset_resume = appletb_reset_resume,
 #endif
 };
@@ -1264,9 +1307,13 @@ static struct hid_driver appletb_hid_driver = {
 static int appletb_platform_probe(struct platform_device *pdev)
 {
 	struct appleib_device_data *ddata = pdev->dev.platform_data;
-	struct appleib_device *ib_dev = ddata->ib_dev;
+	struct appleib_device *ib_dev;
 	struct appletb_device *tb_dev;
 	int rc;
+
+	if (!ddata)
+		return -EINVAL;
+	ib_dev = ddata->ib_dev;
 
 	tb_dev = appletb_alloc_device(ddata->log_dev);
 	if (!tb_dev)
