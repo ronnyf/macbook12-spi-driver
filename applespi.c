@@ -898,11 +898,6 @@ static int applespi_send_cmd_msg(struct applespi_data *applespi)
 	bool have_cl_led_on = applespi->have_cl_led_on;
 	unsigned int have_bl_level = applespi->have_bl_level;
 
-	/* the SPI core still owns wr_m/tx_buffer while a write is pending */
-	if (applespi_async_pending(applespi,
-				   applespi_async_write_complete))
-		return -EBUSY;
-
 	/* check if draining */
 	if (applespi->drain)
 		return 0;
@@ -912,15 +907,18 @@ static int applespi_send_cmd_msg(struct applespi_data *applespi)
 		return -EBUSY;
 
 	/* check whether send is in progress */
+	if (applespi->cmd_msg_queued &&
+	    ktime_ms_delta(ktime_get(), applespi->cmd_msg_queued) < 1000)
+		return 0;
+
+	/*
+	 * The SPI core still owns wr_m/tx_buffer: don't touch them, and don't
+	 * count a slow-but-alive write toward the timeout.
+	 */
+	if (applespi_async_pending(applespi, applespi_async_write_complete))
+		return -EBUSY;
+
 	if (applespi->cmd_msg_queued) {
-		/* a slow-but-alive write must not count toward the timeout */
-		if (applespi_async_pending(applespi,
-					   applespi_async_write_complete))
-			return -EBUSY;
-
-		if (ktime_ms_delta(ktime_get(), applespi->cmd_msg_queued) < 1000)
-			return 0;
-
 		applespi->cmd_timeout_count++;
 		dev_warn(&applespi->spi->dev, "Command %d timed out (%u/%u)\n",
 			 applespi->cmd_evt_type, applespi->cmd_timeout_count,
