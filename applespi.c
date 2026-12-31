@@ -93,6 +93,14 @@
 #define MAX_FINGER_ORIENTATION	16384
 #define MAX_PKTS_PER_MSG	2
 
+/*
+ * The controller reports key-switch contact bounce as a press, a brief
+ * release and a re-press within ~20 ms, which would otherwise type the
+ * character twice. A re-press within this window of a release is treated
+ * as bounce; a genuine re-press takes longer than this to lift and hit.
+ */
+#define APPLESPI_KEY_DEBOUNCE_MS	25
+
 #define KBD_BL_LEVEL_MIN	32U
 #define KBD_BL_LEVEL_MAX	255U
 #define KBD_BL_LEVEL_SCALE	1000000U
@@ -395,6 +403,9 @@ struct applespi_data {
 	u8				last_keys_pressed[MAX_ROLLOVER];
 	u8				last_keys_fn_pressed[MAX_ROLLOVER];
 	u8				last_fn_pressed;
+	/* debounce: jiffies of last release and suppressed-press flag, per scancode */
+	unsigned long			last_key_release[256];
+	bool				key_press_suppressed[256];
 	struct input_mt_pos		pos[MAX_FINGERS];
 	int				slots[MAX_FINGERS];
 	int				gpe;
@@ -1349,25 +1360,43 @@ applespi_handle_keyboard_event(struct applespi_data *applespi,
 
 	/* check released keys */
 	for (i = 0; i < MAX_ROLLOVER; i++) {
-		if (memchr(keyboard_protocol->keys_pressed,
-			   applespi->last_keys_pressed[i], MAX_ROLLOVER))
+		u8 code = applespi->last_keys_pressed[i];
+
+		if (memchr(keyboard_protocol->keys_pressed, code, MAX_ROLLOVER))
 			continue;	/* key is still pressed */
 
-		key = applespi_code_to_key(applespi->last_keys_pressed[i],
+		key = applespi_code_to_key(code,
 					   applespi->last_keys_fn_pressed[i]);
 		input_report_key(applespi->keyboard_input_dev, key, 0);
 		applespi->last_keys_fn_pressed[i] = 0;
+		if (code) {
+			applespi->last_key_release[code] = jiffies;
+			applespi->key_press_suppressed[code] = false;
+		}
 	}
 
 	/* check pressed keys */
 	for (i = 0; i < MAX_ROLLOVER; i++) {
-		if (keyboard_protocol->keys_pressed[i] <
-				ARRAY_SIZE(applespi_scancodes) &&
-		    keyboard_protocol->keys_pressed[i] > 0) {
-			key = applespi_code_to_key(
-					keyboard_protocol->keys_pressed[i],
-					keyboard_protocol->fn_pressed);
-			input_report_key(applespi->keyboard_input_dev, key, 1);
+		u8 code = keyboard_protocol->keys_pressed[i];
+
+		if (code < ARRAY_SIZE(applespi_scancodes) && code > 0) {
+			key = applespi_code_to_key(code,
+						   keyboard_protocol->fn_pressed);
+			/*
+			 * Drop bounce re-presses (see APPLESPI_KEY_DEBOUNCE_MS).
+			 * The suppressed flag keeps later packets for the same
+			 * held key from reporting it once the window expires.
+			 */
+			if (applespi->key_press_suppressed[code]) {
+				/* still bounced: stay suppressed */
+			} else if (applespi->last_key_release[code] &&
+				   time_before(jiffies, applespi->last_key_release[code] +
+						   msecs_to_jiffies(APPLESPI_KEY_DEBOUNCE_MS))) {
+				applespi->key_press_suppressed[code] = true;
+			} else {
+				input_report_key(applespi->keyboard_input_dev,
+						 key, 1);
+			}
 			applespi->last_keys_fn_pressed[i] =
 					keyboard_protocol->fn_pressed;
 		}
