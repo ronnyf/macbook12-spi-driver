@@ -82,6 +82,11 @@ On CachyOS the same prebuilt package works: install
 DKMS builds against the clang-built kernel automatically (the Makefile
 picks the toolchain from the headers' `.config`).
 
+If pacman reports `Missing <kernel> kernel modules tree`, a headers package
+is installed for a kernel that is no longer present. Remove the stale headers
+package (for example, `sudo pacman -R linux-headers`) or install its matching
+kernel, then retry. Do not delete files under `/usr/lib/modules` manually.
+
 Or download the `PKGBUILD` from the latest release (it carries the release
 tarball's sha256) and build it in an empty directory:
 
