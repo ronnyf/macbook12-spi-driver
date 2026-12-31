@@ -78,12 +78,18 @@ jobs:
         run: |
           PKGNAME=applespi
           PKGVER="${{ steps.version.outputs.pkgver }}"
-          tar czf "${PKGNAME}-${PKGVER}.tar.gz" \
+          # Stage outside the archived tree: writing the tarball into .
+          # changes it mid-read ("file changed as we read it").
+          mkdir -p _out
+          tar czf "_out/${PKGNAME}-${PKGVER}.tar.gz" \
             --exclude-vcs \
             --exclude='*.tar.gz' \
             --exclude='.github' \
             --exclude='./scripts' \
+            --exclude='./_out' \
             .
+          mv "_out/${PKGNAME}-${PKGVER}.tar.gz" .
+          rmdir _out
           SHA256=$(sha256sum "${PKGNAME}-${PKGVER}.tar.gz" | awk '{print $1}')
           echo "tarball=${PKGNAME}-${PKGVER}.tar.gz" >> "$GITHUB_OUTPUT"
           echo "sha256=${SHA256}" >> "$GITHUB_OUTPUT"
