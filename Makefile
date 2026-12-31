@@ -69,7 +69,7 @@ test: all
 	insmod ./applespi.ko
 
 PKGNAME = applespi
-PKGVER = 1.0.1
+PKGVER = 1.1.0
 
 # DKMS install/uninstall. DKMS rebuilds the modules on future kernel
 # upgrades (AUTOINSTALL). Reboot after installing: the iBridge stack

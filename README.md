@@ -24,7 +24,7 @@ From a checkout of this repo, as root:
 ```
 sudo make dkms-install
 ```
-This stages a clean copy in `/usr/src/applespi-1.0.1` and runs `dkms install`
+This stages a clean copy in `/usr/src/applespi-1.1.0` and runs `dkms install`
 for all four modules; DKMS rebuilds them on future kernel upgrades. It also
 writes `/etc/modprobe.d/apple-ibridge.conf` with `blacklist hid-sensor-hub`,
 so the ALS interface is claimed by `apple_ib_als` rather than the generic
@@ -44,8 +44,8 @@ the DKMS source and `/etc/modprobe.d/apple-ibridge.conf`.
 Manual DKMS alternative (as root):
 ```
 apt install dkms
-git clone https://github.com/ronnyf/macbook12-spi-driver.git /usr/src/applespi-1.0.1
-dkms install -m applespi -v 1.0.1
+git clone https://github.com/ronnyf/macbook12-spi-driver.git /usr/src/applespi-1.1.0
+dkms install -m applespi -v 1.1.0
 printf '%s\n' 'blacklist hid-sensor-hub' > /etc/modprobe.d/apple-ibridge.conf
 ```
 Use the initramfs step above as well when needed, and remove the blacklist file
@@ -73,8 +73,8 @@ the headers for each kernel you boot (`linux-headers`, `linux-lts-headers`, ...)
 Install the prebuilt package from the latest [GitHub Release](https://github.com/ronnyf/macbook12-spi-driver/releases):
 
 ```bash
-curl -LO https://github.com/ronnyf/macbook12-spi-driver/releases/latest/download/applespi-1.0.1-1-x86_64.pkg.tar.zst
-sudo pacman -U applespi-1.0.1-1-x86_64.pkg.tar.zst
+curl -LO https://github.com/ronnyf/macbook12-spi-driver/releases/latest/download/applespi-1.1.0-1-x86_64.pkg.tar.zst
+sudo pacman -U applespi-1.1.0-1-x86_64.pkg.tar.zst
 ```
 
 On CachyOS the same prebuilt package works: install
@@ -99,7 +99,7 @@ for every kernel with headers installed, and remove the modules on uninstall.
 
 ```bash
 sudo apt install dkms linux-headers-generic
-sudo dpkg -i applespi_1.0.1_all.deb
+sudo dpkg -i applespi_1.1.0_all.deb
 ```
 
 If the kernel headers are installed afterwards, run `sudo dkms autoinstall`.
