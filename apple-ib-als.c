@@ -26,6 +26,7 @@
 
 #define dev_fmt(fmt) "als: " fmt
 
+#include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/hid.h>
 #include <linux/hid-sensor-ids.h>
@@ -144,25 +145,98 @@ static int appleals_get_field_value_for_usage(struct hid_field *field,
 	return -ENOENT;
 }
 
-static __s32 appleals_get_field_value(struct appleals_device *als_dev,
-				      struct hid_field *field)
+/*
+ * GET or SET a report and wait for it, so that transport errors reach the
+ * caller (hid_hw_request() and hid_hw_wait() return void). Sleeps, so it must
+ * not be used from the input-event path.
+ */
+static int appleals_sync_report(struct appleals_device *als_dev,
+				struct hid_field *field, int reqtype,
+				__s32 value)
 {
-	hid_hw_request(als_dev->hid_dev, field->report, HID_REQ_GET_REPORT);
-	/*
-	 * shortcut: hid_hw_wait() returns void, so a failed or timed-out
-	 * GET_REPORT returns the last value; switch to hid_hw_raw_request()
-	 * if errors must reach userspace
-	 */
-	hid_hw_wait(als_dev->hid_dev);
+	struct hid_device *hdev = als_dev->hid_dev;
+	struct hid_report *report = field->report;
+	__s32 old = 0;
+	/* raw requests keep byte 0 for the report ID even if there is none */
+	int skip = !report->id;
+	size_t len = DIV_ROUND_UP(report->size, 8) + 1;
+	u8 *buf;
+	int rc;
 
-	return field->value[0];
+	buf = hid_alloc_report_buf(report, GFP_KERNEL);
+	if (!buf)
+		return -ENOMEM;
+
+	/* wake the device if it is autosuspended */
+	rc = hid_hw_power(hdev, PM_HINT_FULLON);
+	if (rc < 0)
+		goto free_buf;
+
+	if (reqtype == HID_REQ_SET_REPORT) {
+		/*
+		 * Store the value only now: GETs and sensor events share the
+		 * report's fields, and waking the device takes a while.
+		 */
+		old = field->value[0];
+		if (hid_set_field(field, 0, value)) {
+			rc = -EINVAL;
+			goto power_normal;
+		}
+		hid_output_report(report, buf + skip);
+	}
+
+	rc = hid_hw_raw_request(hdev, report->id, buf, len, report->type,
+				reqtype);
+	/* don't let the next write send a value that failed */
+	if (rc < 0 && reqtype == HID_REQ_SET_REPORT && field->value[0] == value)
+		field->value[0] = old;
+	if (rc >= 0 && reqtype == HID_REQ_GET_REPORT) {
+		int size = rc - skip;
+		int tries;
+
+		/* byte 0 alone is no data */
+		rc = rc > 1 ? -EBUSY : -EIO;
+		/*
+		 * Store the reply in the report's fields. hid_input_report()
+		 * fails instead of waiting while another report is processed.
+		 */
+		for (tries = 0; rc == -EBUSY && tries < 10; tries++) {
+			if (tries)
+				usleep_range(100, 200);
+			rc = hid_input_report(hdev, report->type, buf + skip,
+					      size, 0);
+		}
+	}
+
+power_normal:
+	hid_hw_power(hdev, PM_HINT_NORMAL);
+free_buf:
+	kfree(buf);
+
+	return rc < 0 ? rc : 0;
 }
 
-static void appleals_set_field_value(struct appleals_device *als_dev,
-				     struct hid_field *field, __s32 value)
+static int appleals_get_field_value(struct appleals_device *als_dev,
+				    struct hid_field *field, __s32 *value)
 {
-	hid_set_field(field, 0, value);
-	hid_hw_request(als_dev->hid_dev, field->report, HID_REQ_SET_REPORT);
+	int rc;
+
+	rc = appleals_sync_report(als_dev, field, HID_REQ_GET_REPORT, 0);
+	if (!rc)
+		*value = field->value[0];
+
+	return rc;
+}
+
+static int appleals_set_field_value(struct appleals_device *als_dev,
+				    struct hid_field *field, __s32 value)
+{
+	/* hid_set_field() only range-checks signed fields */
+	if (field->logical_minimum >= 0 && field->report_size < 32 &&
+	    (u32)value >> field->report_size)
+		return -EINVAL;
+
+	return appleals_sync_report(als_dev, field, HID_REQ_SET_REPORT, value);
 }
 
 static int appleals_get_config(struct appleals_device *als_dev,
@@ -174,9 +248,7 @@ static int appleals_get_config(struct appleals_device *als_dev,
 	if (!field)
 		return -EINVAL;
 
-	*value = appleals_get_field_value(als_dev, field);
-
-	return 0;
+	return appleals_get_field_value(als_dev, field, value);
 }
 
 static int appleals_set_config(struct appleals_device *als_dev,
@@ -188,9 +260,7 @@ static int appleals_set_config(struct appleals_device *als_dev,
 	if (!field)
 		return -EINVAL;
 
-	appleals_set_field_value(als_dev, field, value);
-
-	return 0;
+	return appleals_set_field_value(als_dev, field, value);
 }
 
 static int appleals_set_enum_config(struct appleals_device *als_dev,
@@ -209,27 +279,29 @@ static int appleals_set_enum_config(struct appleals_device *als_dev,
 	if (rc)
 		return rc;
 
-	appleals_set_field_value(als_dev, field, value);
-
-	return 0;
+	return appleals_set_field_value(als_dev, field, value);
 }
 
 static void appleals_update_dyn_sensitivity(struct appleals_device *als_dev,
 					    __s32 value)
 {
+	struct hid_field *field;
 	int new_sens;
-	int rc;
 
 	new_sens = appleals_compute_sensitivity(value,
 						als_dev->cur_sensitivity);
-	if (new_sens != als_dev->cur_sensitivity) {
-		rc = appleals_set_config(als_dev,
-			HID_USAGE_SENSOR_LIGHT_ILLUM |
-			HID_USAGE_SENSOR_DATA_MOD_CHANGE_SENSITIVITY_ABS,
-			new_sens);
-		if (!rc)
-			als_dev->cur_sensitivity = new_sens;
-	}
+	if (new_sens == als_dev->cur_sensitivity)
+		return;
+
+	field = appleib_find_report_field(als_dev->cfg_report,
+		HID_USAGE_SENSOR_LIGHT_ILLUM |
+		HID_USAGE_SENSOR_DATA_MOD_CHANGE_SENSITIVITY_ABS);
+	if (!field || hid_set_field(field, 0, new_sens))
+		return;
+
+	/* queued, not waited for: this runs from the input-event path */
+	hid_hw_request(als_dev->hid_dev, field->report, HID_REQ_SET_REPORT);
+	als_dev->cur_sensitivity = new_sens;
 }
 
 static void appleals_push_new_value(struct appleals_device *als_dev,
@@ -274,15 +346,19 @@ static int appleals_enable_events(struct iio_trigger *trig, bool enable)
 	rc = appleals_set_enum_config(als_dev, HID_USAGE_SENSOR_PROP_REPORT_STATE,
 		enable ? HID_USAGE_SENSOR_PROP_REPORTING_STATE_ALL_EVENTS_ENUM :
 			 HID_USAGE_SENSOR_PROP_REPORTING_STATE_NO_EVENTS_ENUM);
-	if (rc)
-		return rc;
+	if (rc) {
+		if (enable)
+			return rc;
+		/* IIO skips its detach cleanup if disabling fails */
+		dev_warn(als_dev->log_dev, "Failed to disable events: %d\n",
+			 rc);
+	}
 	als_dev->events_enabled = enable;
 
 	/* if the sensor was enabled, push an initial value */
-	if (enable) {
-		value = appleals_get_field_value(als_dev, als_dev->illum_field);
+	if (enable && !appleals_get_field_value(als_dev, als_dev->illum_field,
+						&value))
 		appleals_push_new_value(als_dev, value);
-	}
 
 	return 0;
 }
@@ -298,8 +374,9 @@ static int appleals_read_raw(struct iio_dev *iio_dev,
 
 	switch (mask) {
 	case IIO_CHAN_INFO_PROCESSED:
-		*val = appleals_get_field_value(als_dev, als_dev->illum_field);
-		return IIO_VAL_INT;
+		rc = appleals_get_field_value(als_dev, als_dev->illum_field,
+					      val);
+		return rc ? rc : IIO_VAL_INT;
 
 	case IIO_CHAN_INFO_SAMP_FREQ:
 		rc = appleals_get_config(als_dev,
@@ -346,6 +423,8 @@ static int appleals_write_raw(struct iio_dev *iio_dev,
 	struct appleals_device *als_dev = *priv;
 	__s32 illum;
 	s64 freq_uhz;
+	int sens;
+	int old;
 	int rc;
 
 	switch (mask) {
@@ -362,23 +441,42 @@ static int appleals_write_raw(struct iio_dev *iio_dev,
 	case IIO_CHAN_INFO_HYSTERESIS:
 		if (val == APPLEALS_DYN_SENS) {
 			if (als_dev->cur_hysteresis != APPLEALS_DYN_SENS) {
+				rc = appleals_get_field_value(als_dev,
+						als_dev->illum_field, &illum);
+				if (rc)
+					return rc;
+
+				sens = appleals_compute_sensitivity(illum,
+						als_dev->cur_sensitivity);
+				if (sens != als_dev->cur_sensitivity) {
+					rc = appleals_set_config(als_dev,
+						HID_USAGE_SENSOR_LIGHT_ILLUM |
+						HID_USAGE_SENSOR_DATA_MOD_CHANGE_SENSITIVITY_ABS,
+						sens);
+					if (rc)
+						return rc;
+					als_dev->cur_sensitivity = sens;
+				}
 				als_dev->cur_hysteresis = val;
-				illum = appleals_get_field_value(als_dev,
-							als_dev->illum_field);
-				appleals_update_dyn_sensitivity(als_dev, illum);
 			}
 
 			return 0;
 		}
 
+		/*
+		 * Leave dynamic mode before the SET, so that sensor events
+		 * can't queue a sensitivity on top of the user's value.
+		 */
+		old = als_dev->cur_hysteresis;
+		als_dev->cur_hysteresis = val;
 		rc = appleals_set_config(als_dev,
 			HID_USAGE_SENSOR_LIGHT_ILLUM |
 			HID_USAGE_SENSOR_DATA_MOD_CHANGE_SENSITIVITY_ABS,
 			val);
-		if (!rc) {
+		if (!rc)
 			als_dev->cur_sensitivity = val;
-			als_dev->cur_hysteresis = val;
-		}
+		else
+			als_dev->cur_hysteresis = old;
 
 		return rc;
 

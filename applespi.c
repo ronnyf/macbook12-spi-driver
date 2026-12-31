@@ -430,7 +430,6 @@ struct applespi_data {
 	bool				suspended;
 	bool				drain;
 	wait_queue_head_t		drain_complete;
-	bool				read_active;
 	bool				write_active;
 
 	struct applespi_complete_info {
@@ -656,7 +655,8 @@ static void applespi_async_complete(void *context)
 	spin_lock_irqsave(&applespi->cmd_msg_lock, flags);
 
 	applespi->callbacks_running--;
-	if (applespi->cancel_spi && !applespi_async_outstanding(applespi) &&
+	if ((applespi->cancel_spi || applespi->drain) &&
+	    !applespi_async_outstanding(applespi) &&
 	    !applespi->callbacks_running)
 		wake_up_all(&applespi->drain_complete);
 
@@ -839,14 +839,12 @@ static int applespi_enable_spi(struct applespi_data *applespi)
 static int applespi_send_cmd_msg(struct applespi_data *applespi);
 
 static void applespi_msg_complete(struct applespi_data *applespi,
-				  bool is_write_msg, bool is_read_compl)
+				  bool is_write_msg)
 {
 	unsigned long flags;
 
 	spin_lock_irqsave(&applespi->cmd_msg_lock, flags);
 
-	if (is_read_compl)
-		applespi->read_active = false;
 	if (is_write_msg)
 		applespi->write_active = false;
 
@@ -883,7 +881,7 @@ static void applespi_async_write_complete(void *context)
 		 * If we got an error, we presumably won't get the expected
 		 * response message either.
 		 */
-		applespi_msg_complete(applespi, true, false);
+		applespi_msg_complete(applespi, true);
 	}
 }
 
@@ -1611,12 +1609,11 @@ static void applespi_got_data(struct applespi_data *applespi)
 				 APPLESPI_PACKET_SIZE)) {
 		/*
 		 * The header is unreadable, so read vs write-response is
-		 * unknown. Finish both like the read-error path, otherwise
-		 * read_active/write_active stay set and drain waiters
-		 * never wake.
+		 * unknown. Finish the write like the read-error path, otherwise
+		 * write_active stays set and drain_writes never wakes.
 		 */
 		applespi->saved_msg_len = 0;
-		applespi_msg_complete(applespi, true, true);
+		applespi_msg_complete(applespi, true);
 		return;
 	}
 
@@ -1729,8 +1726,7 @@ static void applespi_got_data(struct applespi_data *applespi)
 msg_complete:
 	applespi->saved_msg_len = 0;
 
-	applespi_msg_complete(applespi, packet->flags == PACKET_TYPE_WRITE,
-			      true);
+	applespi_msg_complete(applespi, packet->flags == PACKET_TYPE_WRITE);
 }
 
 static void applespi_async_read_complete(void *context)
@@ -1745,7 +1741,7 @@ static void applespi_async_read_complete(void *context)
 		 * to a write. But this is a rare error condition that should
 		 * never occur, so clearing both flags to avoid deadlock.
 		 */
-		applespi_msg_complete(applespi, true, true);
+		applespi_msg_complete(applespi, true);
 	} else {
 		applespi_got_data(applespi);
 	}
@@ -1764,9 +1760,9 @@ static u32 applespi_notify(acpi_handle gpe_device, u32 gpe, void *context)
 	spin_lock_irqsave(&applespi->cmd_msg_lock, flags);
 
 	/*
-	 * Don't gate on read_active: it stays set between the packets of a
-	 * multi-packet message, and skipping the read here would never call
-	 * acpi_finish_gpe(), leaving the GPE disabled.
+	 * Queue a read for every GPE, including between the packets of a
+	 * multi-packet message: without one acpi_finish_gpe() is never called
+	 * and the GPE stays disabled.
 	 *
 	 * Two protections against re-queueing rd_m over a previous read:
 	 * (a) the GPE is masked until acpi_finish_gpe() runs after the
@@ -1781,8 +1777,6 @@ static u32 applespi_notify(acpi_handle gpe_device, u32 gpe, void *context)
 			dev_warn(&applespi->spi->dev,
 				 "Error queueing async read to device: %d\n",
 				 sts);
-		else
-			applespi->read_active = true;
 	}
 
 	spin_unlock_irqrestore(&applespi->cmd_msg_lock, flags);
@@ -2111,8 +2105,13 @@ static int applespi_drain_reads(struct applespi_data *applespi)
 
 	spin_lock_irq(&applespi->cmd_msg_lock);
 
+	/*
+	 * Wait only for transfers already queued. With the GPE disabled, the
+	 * remaining packets of a multi-packet message will never be read.
+	 */
 	ret = wait_event_lock_irq_timeout(applespi->drain_complete,
-					  !applespi->read_active,
+					  !applespi_async_outstanding(applespi) &&
+					  !applespi->callbacks_running,
 					  applespi->cmd_msg_lock,
 					  msecs_to_jiffies(3000));
 
@@ -2214,9 +2213,10 @@ static int __maybe_unused applespi_resume(struct device *dev)
 		applespi->cmd_msg_queued = 0;
 		applespi->write_active = false;
 	}
+	/* suspend may have cut a multi-packet message off */
 	if (!applespi_async_pending(applespi,
 				    applespi_async_read_complete))
-		applespi->read_active = false;
+		applespi->saved_msg_len = 0;
 	applespi->cmd_timeout_count = 0;
 	applespi->cmd_in_error = false;
 
