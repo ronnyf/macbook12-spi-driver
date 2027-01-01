@@ -1,0 +1,76 @@
+name: Packaging
+
+# Validates the AUR, Debian and Fedora package sources without
+# publishing anything. PPA publishing is .github/workflows/ppa.yml
+# (on a v* tag); AUR/COPR publishing is manual: see packaging/README.md.
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+jobs:
+  versions-and-aur:
+    name: Version sync and AUR .SRCINFO
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:base-devel
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: sh scripts/check-versions.sh
+      - name: Regenerate .SRCINFO and compare
+        run: |
+          cd packaging/aur
+          makepkg --printsrcinfo > .SRCINFO.generated
+          diff -u .SRCINFO .SRCINFO.generated
+
+  debian:
+    name: Debian source and binary package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y build-essential debhelper dpkg-dev
+      - name: Build source package from a release-style tarball
+        run: |
+          PKGVER=$(sed -n 's/^pkgver=//p' PKGBUILD)
+          # Stage outside the archived tree: writing the tarball into .
+          # changes it mid-read ("file changed as we read it").
+          mkdir -p _out
+          tar czf "_out/applespi-${PKGVER}.tar.gz" --exclude-vcs --exclude='*.tar.gz' \
+            --exclude='.github' --exclude='./scripts' --exclude='./_out' .
+          mv "_out/applespi-${PKGVER}.tar.gz" .
+          rmdir _out
+          sh scripts/build-debian-source.sh "applespi-${PKGVER}.tar.gz"
+      - name: Build binary .deb from the same tarball
+        run: |
+          PKGVER=$(sed -n 's/^pkgver=//p' PKGBUILD)
+          rm -rf _debbin && mkdir _debbin
+          tar -xzf "applespi-${PKGVER}.tar.gz" -C _debbin
+          cp -a debian _debbin/
+          (cd _debbin && dpkg-buildpackage -us -uc -b)
+          dpkg-deb -I "applespi_${PKGVER}-1_all.deb" | grep -q '^ Version:'
+
+  fedora:
+    name: Fedora RPM (DKMS)
+    runs-on: ubuntu-latest
+    container:
+      image: fedora:latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Build RPM and SRPM
+        run: |
+          dnf -y install rpm-build
+          PKGVER=$(sed -n 's/^pkgver=//p' PKGBUILD)
+          # Stage outside the archived tree (see the Debian job above).
+          mkdir -p _out
+          tar czf "_out/applespi-${PKGVER}.tar.gz" --exclude-vcs --exclude='*.tar.gz' \
+            --exclude='.github' --exclude='./scripts' --exclude='./_out' .
+          mv "_out/applespi-${PKGVER}.tar.gz" .
+          rmdir _out
+          mkdir -p ~/rpmbuild/{SOURCES,SPECS,RPMS,SRPMS,BUILD}
+          cp "applespi-${PKGVER}.tar.gz" ~/rpmbuild/SOURCES/
+          cp packaging/fedora/applespi.spec ~/rpmbuild/SPECS/
+          rpmbuild -bb ~/rpmbuild/SPECS/applespi.spec
+          rpmbuild -bs ~/rpmbuild/SPECS/applespi.spec
+          rpm -qlp ~/rpmbuild/RPMS/noarch/applespi-*.rpm | grep -q '^/usr/src/applespi-'

@@ -2,7 +2,7 @@
 
 pkgname=applespi
 pkgver=1.1.0
-pkgrel=1
+pkgrel=2
 pkgdesc='Input driver for the SPI keyboard/trackpad found on 12" MacBooks and newer MacBook Pros, plus touchbar and ALS drivers for iBridge (T1) chip'
 arch=(x86_64)
 url='https://github.com/ronnyf/macbook12-spi-driver'

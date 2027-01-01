@@ -1,0 +1,23 @@
+# Maintainer: Ronny F. <ronnyf@icloud.com>
+
+pkgname=applespi
+pkgver=1.1.0
+pkgrel=2
+pkgdesc='Input driver for the SPI keyboard/trackpad found on 12" MacBooks and newer MacBook Pros, plus touchbar and ALS drivers for iBridge (T1) chip'
+arch=(x86_64)
+url='https://github.com/ronnyf/macbook12-spi-driver'
+license=('GPL-2.0-only')
+depends=('dkms')
+optdepends=('linux-cachyos-headers: CachyOS kernel headers'
+            'linux-lts-headers: Arch LTS kernel headers'
+            'linux-zen-headers: Arch Zen kernel headers'
+            'clang: for LLVM-based builds with fewer warnings')
+# Source-only DKMS package: the dkms pacman hooks build, install and depmod
+# the modules for every installed kernel (and remove them on uninstall).
+# The tarball unpacks with the sources at the top level.
+source=("${pkgname}-${pkgver}.tar.gz::https://github.com/ronnyf/macbook12-spi-driver/releases/download/v${pkgver}/${pkgname}-${pkgver}.tar.gz")
+sha256sums=('ad0c71795119a115bb0249e081ded6ed8c2551e5a2b7b6ddd878a5fe735db332')
+
+package() {
+  install -Dm0644 -t "${pkgdir}/usr/src/${pkgname}-${pkgver}/" dkms.conf *.c *.h Makefile
+}

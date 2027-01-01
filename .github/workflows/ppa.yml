@@ -1,0 +1,156 @@
+name: PPA
+
+# Deploys the signed Debian source package to a Launchpad PPA.
+# Triggered by a release tag, or manually with an existing tag (e.g.
+# to retry after fixing a secret). Requires repo secrets
+# LAUNCHPAD_GPG_PRIVATE_KEY, LAUNCHPAD_GPG_PASSPHRASE and
+# LAUNCHPAD_GPG_KEY_ID, and optionally the PPA repo variable
+# (default: ronnyf/applespi). See packaging/README.md.
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to upload (e.g. v1.1.0)'
+        required: true
+      ppa:
+        description: 'Launchpad PPA as user/name'
+        required: false
+        default: 'ronnyf/applespi'
+
+permissions:
+  contents: read
+
+# Never cancel an upload in flight.
+concurrency:
+  group: ppa-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  ppa:
+    name: Upload to Launchpad PPA
+    runs-on: ubuntu-latest
+    environment: ppa
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+          persist-credentials: false
+
+      - name: Resolve version and PPA
+        id: version
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+          PPA_INPUT: ${{ inputs.ppa }}
+          PPA_VAR: ${{ vars.PPA }}
+        run: |
+          set -eu
+          # Same tag scheme as release.yml: v<pkgver> or v<pkgver>-<pkgrel>.
+          printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+(\.[0-9]+)?(-[0-9]+)?$' \
+            || { echo "::error::refusing unsafe tag: $TAG"; exit 1; }
+          VERSION=${TAG#v}
+          PKGVER=${VERSION%-*}; PKGREL=${VERSION##*-}
+          [[ $VERSION != *-* ]] && PKGREL=1
+          grep -qx "pkgver=$PKGVER" PKGBUILD &&
+          grep -qx "pkgrel=$PKGREL" PKGBUILD &&
+          grep -qx "PACKAGE_VERSION=\"$PKGVER\"" dkms.conf &&
+          grep -qx "PKGVER = $PKGVER" Makefile || {
+            echo "::error::tag $TAG does not match pkgver/pkgrel in PKGBUILD, PACKAGE_VERSION in dkms.conf and PKGVER in Makefile"
+            exit 1
+          }
+          sh scripts/check-versions.sh
+          PPA=${PPA_INPUT:-${PPA_VAR:-ronnyf/applespi}}
+          printf '%s' "$PPA" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9_-]*/[A-Za-z0-9][A-Za-z0-9_-]*$' \
+            || { echo "::error::refusing unsafe PPA name: $PPA"; exit 1; }
+          {
+            echo "version=${VERSION}"
+            echo "pkgver=${PKGVER}"
+            echo "ppa=${PPA}"
+          } >> "$GITHUB_OUTPUT"
+          echo "Uploading applespi ${VERSION} to ppa:${PPA}"
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential debhelper dpkg-dev devscripts dput gnupg
+
+      - name: Build unsigned source package
+        run: |
+          set -eu
+          PKGVER="${{ steps.version.outputs.pkgver }}"
+          # Same tarball exclusions as release.yml, so the orig tarball
+          # matches the GitHub release. Stage outside the archived tree:
+          # writing the tarball into . changes it mid-read.
+          mkdir -p _out
+          tar czf "_out/applespi-${PKGVER}.tar.gz" --exclude-vcs --exclude='*.tar.gz' \
+            --exclude='.github' --exclude='./scripts' --exclude='./_out' .
+          mv "_out/applespi-${PKGVER}.tar.gz" .
+          rmdir _out
+          sh scripts/build-debian-source.sh "applespi-${PKGVER}.tar.gz"
+          ls -lh applespi_*_source.changes applespi_*.dsc
+
+      - name: Import GPG signing key
+        env:
+          LAUNCHPAD_GPG_PRIVATE_KEY: ${{ secrets.LAUNCHPAD_GPG_PRIVATE_KEY }}
+          LAUNCHPAD_GPG_KEY_ID: ${{ secrets.LAUNCHPAD_GPG_KEY_ID }}
+        run: |
+          set -eu
+          [ -n "$LAUNCHPAD_GPG_PRIVATE_KEY" ] && [ -n "$LAUNCHPAD_GPG_KEY_ID" ] \
+            || { echo "::error::LAUNCHPAD_GPG_PRIVATE_KEY and LAUNCHPAD_GPG_KEY_ID secrets are required"; exit 1; }
+          mkdir -p ~/.gnupg && chmod 700 ~/.gnupg
+          printf '%s\n' 'allow-loopback-pinentry' > ~/.gnupg/gpg-agent.conf
+          gpgconf --kill gpg-agent || true
+          printf '%s' "$LAUNCHPAD_GPG_PRIVATE_KEY" | gpg --batch --import
+          gpg --batch --list-secret-keys "$LAUNCHPAD_GPG_KEY_ID"
+
+      - name: Sign source package
+        env:
+          LAUNCHPAD_GPG_PASSPHRASE: ${{ secrets.LAUNCHPAD_GPG_PASSPHRASE }}
+          LAUNCHPAD_GPG_KEY_ID: ${{ secrets.LAUNCHPAD_GPG_KEY_ID }}
+        run: |
+          set -eu
+          [ -n "$LAUNCHPAD_GPG_PASSPHRASE" ] \
+            || { echo "::error::LAUNCHPAD_GPG_PASSPHRASE secret is required"; exit 1; }
+          PASSFILE=$(mktemp)
+          chmod 600 "$PASSFILE"
+          trap 'rm -f "$PASSFILE"' EXIT
+          printf '%s' "$LAUNCHPAD_GPG_PASSPHRASE" > "$PASSFILE"
+          CHANGES=$(echo applespi_*_source.changes)
+          [ -f "$CHANGES" ] || { echo "::error::no .changes file to sign"; exit 1; }
+          debsign -k"$LAUNCHPAD_GPG_KEY_ID" \
+            -p"gpg --batch --pinentry-mode loopback --passphrase-file $PASSFILE" \
+            "$CHANGES"
+          ls -lh applespi_*_source.changes applespi_*.dsc
+
+      - name: Upload to PPA
+        env:
+          PPA: ${{ steps.version.outputs.ppa }}
+        run: |
+          set -eu
+          USER=${PPA%%/*}; NAME=${PPA##*/}
+          cat > ~/.dput.cf <<EOF
+          [applespi-ppa]
+          fqdn = ppa.launchpad.net
+          method = ftp
+          incoming = ~${USER}/ubuntu/${NAME}/
+          login = anonymous
+          allow_unsigned_uploads = 0
+          EOF
+          CHANGES=$(echo applespi_*_source.changes)
+          [ -f "$CHANGES" ] || { echo "::error::no .changes file to upload"; exit 1; }
+          dput applespi-ppa "$CHANGES"
+
+      - name: Keep source artifacts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ppa-source-${{ steps.version.outputs.version }}
+          path: |
+            applespi_*.dsc
+            applespi_*.changes
+            applespi_*.tar.xz
+          if-no-files-found: ignore
