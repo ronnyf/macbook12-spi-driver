@@ -46,16 +46,10 @@ headers' `.config` (see `Makefile`).
 Deployed by CI: `.github/workflows/ppa.yml` runs on each `v*` tag (or
 manually via *Run workflow* with an existing tag). It builds the unsigned
 source package from the release-style tarball, signs it with `debsign`,
-and uploads with `dput`. One-time setup:
-
-1. Launchpad account, a GPG key uploaded to Launchpad (its fingerprint
-   must be the one signing the upload), and a PPA (`launchpad.net` →
-   `+ New resource` → Personal package archive, e.g. `ppa:ronnyf/macbook12-spi`).
-2. Repo secrets: `LAUNCHPAD_GPG_PRIVATE_KEY` (armored private key,
-   `gpg --armor --export-secret-keys <keyid>`), `LAUNCHPAD_GPG_PASSPHRASE`,
-   `LAUNCHPAD_GPG_KEY_ID` (key ID or fingerprint). Optionally the `PPA`
-   repo variable (`user/name`); the default is `ronnyf/macbook12-spi`. An
-   The `ppa-signing` GitHub environment holds the secrets and may require approval before upload.
+and uploads with `dput`. One-time setup: a Launchpad account, a GPG key uploaded to Launchpad
+(its fingerprint must be the one signing the upload), and a PPA
+(`launchpad.net` → `+ New resource` → Personal package archive, e.g.
+`ppa:ronnyf/macbook12-spi`).
 
 Launchpad builds the `.deb` for every series the PPA supports; the
 changelog distribution is `unstable`, which Launchpad accepts for PPAs.

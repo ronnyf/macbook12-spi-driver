@@ -16,6 +16,9 @@ jobs:
     container:
       image: archlinux:base-devel
     steps:
+      # actions/checkout needs git >= 2.18 in the container; without it
+      # it falls back to an archive that never lands in the workspace.
+      - run: pacman -Syu --noconfirm --needed git
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: sh scripts/check-versions.sh
       - name: Regenerate .SRCINFO and compare
@@ -45,11 +48,12 @@ jobs:
       - name: Build binary .deb from the same tarball
         run: |
           PKGVER=$(sed -n 's/^pkgver=//p' PKGBUILD)
+          PKGREL=$(sed -n 's/^pkgrel=//p' PKGBUILD)
           rm -rf _debbin && mkdir _debbin
           tar -xzf "applespi-${PKGVER}.tar.gz" -C _debbin
           cp -a debian _debbin/
           (cd _debbin && dpkg-buildpackage -us -uc -b)
-          dpkg-deb -I "applespi_${PKGVER}-1_all.deb" | grep -q '^ Version:'
+          dpkg-deb -I "applespi_${PKGVER}-${PKGREL}_all.deb" | grep -q '^ Version:'
 
   fedora:
     name: Fedora RPM (DKMS)
