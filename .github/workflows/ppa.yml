@@ -5,7 +5,7 @@ name: PPA
 # to retry after fixing a secret). Requires repo secrets
 # LAUNCHPAD_GPG_PRIVATE_KEY, LAUNCHPAD_GPG_PASSPHRASE and
 # LAUNCHPAD_GPG_KEY_ID, and optionally the PPA repo variable
-# (default: ronnyf/applespi). See packaging/README.md.
+# (default: ronnyf/macbook12-spi). See packaging/README.md.
 on:
   push:
     tags:
@@ -18,7 +18,7 @@ on:
       ppa:
         description: 'Launchpad PPA as user/name'
         required: false
-        default: 'ronnyf/applespi'
+        default: 'ronnyf/macbook12-spi'
 
 permissions:
   contents: read
@@ -32,7 +32,7 @@ jobs:
   ppa:
     name: Upload to Launchpad PPA
     runs-on: ubuntu-latest
-    environment: ppa
+    environment: ppa-signing
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -62,7 +62,7 @@ jobs:
             exit 1
           }
           sh scripts/check-versions.sh
-          PPA=${PPA_INPUT:-${PPA_VAR:-ronnyf/applespi}}
+          PPA=${PPA_INPUT:-${PPA_VAR:-ronnyf/macbook12-spi}}
           printf '%s' "$PPA" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9_-]*/[A-Za-z0-9][A-Za-z0-9_-]*$' \
             || { echo "::error::refusing unsafe PPA name: $PPA"; exit 1; }
           {

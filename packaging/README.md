@@ -50,19 +50,19 @@ and uploads with `dput`. One-time setup:
 
 1. Launchpad account, a GPG key uploaded to Launchpad (its fingerprint
    must be the one signing the upload), and a PPA (`launchpad.net` →
-   `+ New resource` → Personal package archive, e.g. `ppa:ronnyf/applespi`).
+   `+ New resource` → Personal package archive, e.g. `ppa:ronnyf/macbook12-spi`).
 2. Repo secrets: `LAUNCHPAD_GPG_PRIVATE_KEY` (armored private key,
    `gpg --armor --export-secret-keys <keyid>`), `LAUNCHPAD_GPG_PASSPHRASE`,
    `LAUNCHPAD_GPG_KEY_ID` (key ID or fingerprint). Optionally the `PPA`
-   repo variable (`user/name`); the default is `ronnyf/applespi`. An
-   `ppa` GitHub environment may be added to require approval before upload.
+   repo variable (`user/name`); the default is `ronnyf/macbook12-spi`. An
+   The `ppa-signing` GitHub environment holds the secrets and may require approval before upload.
 
 Launchpad builds the `.deb` for every series the PPA supports; the
 changelog distribution is `unstable`, which Launchpad accepts for PPAs.
 Users:
 
 ```bash
-sudo add-apt-repository ppa:ronnyf/applespi
+sudo add-apt-repository ppa:ronnyf/macbook12-spi
 sudo apt install applespi
 ```
 
