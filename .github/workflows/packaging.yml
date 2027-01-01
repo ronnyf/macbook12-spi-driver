@@ -18,14 +18,19 @@ jobs:
     steps:
       # actions/checkout needs git >= 2.18 in the container; without it
       # it falls back to an archive that never lands in the workspace.
-      - run: pacman -Syu --noconfirm --needed git
+      # makepkg refuses to run as root, so also create a builder user.
+      - run: |
+          pacman -Syu --noconfirm --needed git sudo
+          useradd -m builder
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: sh scripts/check-versions.sh
       - name: Regenerate .SRCINFO and compare
         run: |
-          cd packaging/aur
-          makepkg --printsrcinfo > .SRCINFO.generated
-          diff -u .SRCINFO .SRCINFO.generated
+          chown -R builder:builder .
+          sudo -u builder sh -c '
+            cd packaging/aur &&
+            makepkg --printsrcinfo > .SRCINFO.generated &&
+            diff -u .SRCINFO .SRCINFO.generated'
 
   debian:
     name: Debian source and binary package
