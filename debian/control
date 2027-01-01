@@ -1,0 +1,16 @@
+Source: applespi
+Section: kernel
+Priority: optional
+Maintainer: Ronny F. <ronnyf@icloud.com>
+Build-Depends: debhelper-compat (= 13)
+Standards-Version: 4.7.0
+Homepage: https://github.com/ronnyf/macbook12-spi-driver
+Rules-Requires-Root: no
+
+Package: applespi
+Architecture: all
+Depends: dkms (>= 2.8.7), ${misc:Depends}
+Recommends: linux-headers-generic | linux-headers-amd64
+Description: DKMS source package for the MacBook SPI keyboard/trackpad, Touch Bar and ALS drivers
+ Builds the applespi, apple-ibridge, apple-ib-tb and apple-ib-als
+ kernel modules via DKMS, rebuilding automatically on each kernel update.

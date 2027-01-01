@@ -1,0 +1,10 @@
+#!/bin/sh
+set -e
+N=applespi
+V=@UPSTREAM@
+case "$1" in
+  remove|deconfigure)
+    dkms remove -m "$N" -v "$V" --all 2>/dev/null || true
+    ;;
+esac
+#DEBHELPER#

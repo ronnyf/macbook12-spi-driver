@@ -1,0 +1,34 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: applespi
+Upstream-Contact: Ronny F. <ronnyf@icloud.com>
+Source: https://github.com/ronnyf/macbook12-spi-driver
+
+Files: applespi.c applespi.h applespi_trace.h
+Copyright: 2015-2026 Federico Lorenzi
+           2017-2026 Ronald Tschalär
+License: GPL-2.0
+
+Files: apple-ibridge.c apple-ibridge.h
+Copyright: 2018-2026 Ronald Tschalär
+License: GPL-2.0
+
+Files: apple-ib-tb.c apple-ib-als.c
+Copyright: 2017-2026 Ronald Tschalär
+License: GPL-2.0
+
+Files: Makefile dkms.conf
+Copyright: 2015-2026 Federico Lorenzi, Ronald Tschalär
+License: GPL-2.0
+
+License: GPL-2.0
+ This program is free software; you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation; version 2 of the License.
+ .
+ This program is distributed in the hope that it will be useful,
+ but WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ GNU General Public License for more details.
+ .
+ On Debian systems, the complete text of the GNU General
+ Public License version 2 can be found in `/usr/share/common-licenses/GPL-2'.

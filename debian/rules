@@ -1,0 +1,25 @@
+#!/usr/bin/make -f
+# Upstream version without the Debian revision (1.1.0-1 -> 1.1.0); the
+# DKMS source directory is /usr/src/applespi-<upstream>.
+UPSTREAM := $(shell dpkg-parsechangelog -SVersion | sed 's/-[^-]*$$//')
+
+%:
+	dh $@
+
+# Source-only DKMS package: never invoke the kernel Makefile.
+# (dh_auto_* would run `make distclean`/`make install` against KDIR.)
+override_dh_auto_clean:
+	true
+override_dh_auto_build:
+	true
+override_dh_auto_test:
+	true
+override_dh_auto_install:
+	true
+
+override_dh_install:
+	install -d debian/applespi/usr/src/applespi-$(UPSTREAM)
+	install -m0644 dkms.conf *.c *.h Makefile debian/applespi/usr/src/applespi-$(UPSTREAM)/
+	# Bake the upstream version into the maintainer scripts (they run
+	# after unpack, when only the new version's source directory exists).
+	sed -i "s/@UPSTREAM@/$(UPSTREAM)/" debian/postinst debian/prerm
